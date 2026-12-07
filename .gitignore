@@ -1,0 +1,7 @@
+node_modules
+.dev
+.wrangler
+*.db
+*.db-wal
+*.db-shm
+.dev.vars

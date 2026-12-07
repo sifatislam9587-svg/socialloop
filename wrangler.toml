@@ -1,0 +1,29 @@
+name = "social-loop"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Static front-end (public/static/*) is served straight from Cloudflare's edge.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "none"
+not_found_handling = "none"
+
+# Runs the background engine (delayed replies, follow-ups, campaigns, plan expiry) every minute.
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "social-loop-db"
+database_id = "0b6b1878-7d78-4517-988f-10b7ab1c7676"
+
+# OPTIONAL — uncomment after you enable R2 (bigger media storage). Without it, media is kept inside D1.
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "social-loop-media"
+
+[vars]
+ADMIN_EMAIL = "agentixglobal@gmail.com"
+# Secrets (set with `npx wrangler secret put NAME`): SECRET_KEY, ADMIN_PASSWORD   — optional: PUBLIC_URL (or set in Admin → Platform)

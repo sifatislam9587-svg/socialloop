@@ -1,0 +1,15 @@
+// HTML pages + health check + static fallthrough (Flask: app/__init__.py)
+import { get } from "../lib/http.js";
+
+async function asset(c, path, extra = {}) {
+  const r = await c.env.ASSETS.fetch(new Request(new URL(path, c.url), { method: "GET" }));
+  const h = new Headers(r.headers);
+  for (const [k, v] of Object.entries(extra)) h.set(k, v);
+  return new Response(r.body, { status: r.status, headers: h });
+}
+get("/", (c) => c.redirect("/app"));
+get("/login", (c) => asset(c, "/static/login.html"));
+get("/app", (c) => asset(c, "/static/app.html"));
+get("/admin", (c) => asset(c, c.user && c.user.role === "admin" ? "/static/admin.html" : "/static/admin-login.html"));
+get("/healthz", (c) => ({ ok: true }));
+get("/static/<path:p>", (c) => asset(c, "/static/" + c.params.p, { "cache-control": "public, max-age=300" }));

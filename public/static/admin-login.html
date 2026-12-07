@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin sign in — Social Loop</title>
+<link rel="icon" href="/static/img/logo.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/css/app.css">
+<style>
+body{overflow:hidden;background:#0b0b0d;display:grid;place-items:center;height:100vh;height:100dvh}
+.orb{position:fixed;border-radius:50%;filter:blur(80px);opacity:.7;animation:drift 14s ease-in-out infinite alternate;pointer-events:none}
+.orb.a{width:520px;height:520px;left:-140px;top:-160px;background:radial-gradient(circle,#ff7a00,transparent 65%)}
+.orb.b{width:440px;height:440px;right:-120px;bottom:-140px;background:radial-gradient(circle,#ff3a0a,transparent 65%);animation-duration:18s}
+@keyframes drift{to{transform:translate(60px,40px) scale(1.12)}}
+.card{position:relative;z-index:2;width:min(420px,calc(100vw - 32px));background:#fff;border-radius:26px;padding:34px 32px 30px;box-shadow:0 40px 90px -30px rgba(255,122,0,.45);animation:pageIn .7s var(--ease)}
+.top{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+.top b{font-size:20px;letter-spacing:-.5px;display:block;line-height:1.1}
+.top small{color:var(--muted);font-weight:700;font-size:10.5px;letter-spacing:1.2px;text-transform:uppercase}
+.badge{margin-left:auto;background:#111114;color:#fff;font-size:11px;font-weight:800;padding:5px 10px;border-radius:20px;letter-spacing:.5px}
+h2{font-size:26px;letter-spacing:-.8px;font-weight:800}.sub{color:var(--muted);margin:2px 0 20px}
+.err{background:var(--red-bg);color:#b42327;padding:10px 14px;border-radius:12px;font-weight:600;margin-bottom:14px;animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.back{text-align:center;margin-top:18px;font-size:12.5px;color:var(--muted)}.back a{color:var(--o2);font-weight:700}
+</style>
+</head>
+<body>
+<div class="orb a"></div><div class="orb b"></div>
+<form class="card" id="alf" autocomplete="on">
+  <div class="top"><span id="lg"></span><div><b>Social Loop</b><small>Control center</small></div><span class="badge">ADMIN</span></div>
+  <h2>Admin sign in</h2><p class="sub">Restricted area — administrators only.</p>
+  <div id="err" class="err hidden"></div>
+  <div class="field"><label>Admin email</label><div class="inwrap"><input class="input" name="email" type="email" required autocomplete="username" placeholder="admin@yourdomain.com"></div></div>
+  <div class="field" style="margin-top:14px"><label>Password</label><div class="inwrap"><input class="input" name="password" type="password" required autocomplete="current-password" placeholder="••••••••"><button class="eye" type="button"></button></div></div>
+  <button class="btn btn-primary" id="go" style="height:48px;width:100%;margin-top:20px;font-size:15px">Sign in to admin</button>
+  <div class="back">Not an admin? <a href="/login">Go to user sign in</a></div>
+</form>
+<script src="/static/js/core.js"></script>
+<script>
+(()=>{
+  const $=SL.$; $('#lg').innerHTML=SL.brand(40); $('.eye').innerHTML=SL.i('eye');
+  $('#alf').onsubmit=async(e)=>{e.preventDefault();const b=$('#go'),t=b.textContent;b.innerHTML='<span class="spin"></span>';
+    try{await SL.post('/api/auth/login',{...Object.fromEntries(new FormData(e.target)),admin:true});location.href='/admin'}
+    catch(er){const x=$('#err');x.textContent=er.message;x.classList.remove('hidden');x.style.animation='none';void x.offsetWidth;x.style.animation='';b.textContent=t}};
+})();
+</script>
+</body>
+</html>

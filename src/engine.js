@@ -1,0 +1,1071 @@
+// Automation engine: inbound handling, AI replies, hand-over, follow-ups, comments, orders.
+// Port of app/engine.py (Flask/SQLite) -> Cloudflare Worker (D1). Everything async.
+import * as db from "./lib/db.js";
+import { background, sleep, env as rtEnv } from "./lib/runtime.js";
+import { localParts, localToTs, validTz, fmt } from "./lib/tz.js";
+import { truthy } from "./lib/util.js";
+import * as storage from "./lib/storage.js";
+import * as ai from "./ai.js";
+import * as channels from "./channels.js";
+import * as notify from "./notify.js";
+import * as push from "./push.js";
+import * as scheduler from "./scheduler.js";
+import * as security from "./lib/security.js";
+
+// \w / \b are ASCII-only in JS: use explicit Unicode classes (Python \w = letters, digits, underscore; no combining marks)
+const W = "[\\p{L}\\p{N}_]";
+const NW = "[^\\p{L}\\p{N}_]";
+const BEND = "(?![\\p{L}\\p{N}_])"; // trailing \b after a word char
+
+export const GREETING_RE = /^\s*(hi+|hello+|hey+|helo|hlw|হাই|হ্যালো|হেলো|সালাম|আসসালামু\s*আলাইকুম|আস্সালামু\s*আলাইকুম|assalamu?\s*alaikum|assalamualaikum|salam|salaam|slm|good\s*(morning|evening|afternoon)|নমস্কার)[\s!.।]*$/iu;
+export const PH = { image: "[image]", audio: "[voice message]", video: "[video]", file: "[file]", sticker: "[sticker]" };
+const _throttle = new Map();
+
+// ---------------------------------------------------------------- small helpers
+const S = (e) => (e && e.message !== undefined ? String(e.message) : String(e));
+const isA = (e, cls, name) => (typeof cls === "function" && e instanceof cls) || (e && e.name === name);
+const isAIError = (e) => isA(e, ai.AIError, "AIError") || isPlanLocked(e);
+const isPlanLocked = (e) => isA(e, ai.PlanLocked, "PlanLocked");
+const isChannelError = (e) => isA(e, channels.ChannelError, "ChannelError");
+function mkChannelError(msg) {
+  if (typeof channels.ChannelError === "function") return new channels.ChannelError(msg);
+  const e = new Error(msg); e.name = "ChannelError"; return e;
+}
+const stripQ = (s) => String(s ?? "").trim().replace(/^"+|"+$/g, "");
+const first = (r) => (Array.isArray(r) ? r[0] : r);
+const fnum = (x) => { const n = typeof x === "string" ? Number(x.trim()) : Number(x); if (Number.isNaN(n)) throw new Error("could not convert string to float: " + JSON.stringify(x)); return n; };
+function fmtG(x) { // python format(x, "g")
+  x = Number(x); if (!isFinite(x)) return String(x); if (x === 0) return "0";
+  const s = x.toExponential(5), exp = parseInt(s.split("e")[1], 10);
+  if (exp < -4 || exp >= 6) { let [m, ex] = s.split("e"); m = m.replace(/\.?0+$/, ""); ex = ex.replace(/^([+-])(\d)$/, "$10$2"); return m + "e" + ex; }
+  return String(Number(x.toPrecision(6)));
+}
+async function gen(owner, system, turns, opts) { // python: text, _ = ai.generate(owner, system, turns, kind=..., ...)
+  return String(first(await ai.generate(owner, system, turns, opts)) ?? "");
+}
+const addJob = (owner, kind, cid, run_at, created_at, payload) => payload === undefined
+  ? db.run("INSERT INTO jobs(owner_id,kind,customer_id,run_at,created_at) VALUES(?,?,?,?,?)", [owner, kind, cid, run_at, created_at])
+  : db.run("INSERT INTO jobs(owner_id,kind,customer_id,run_at,payload,created_at) VALUES(?,?,?,?,?,?)", [owner, kind, cid, run_at, payload, created_at]);
+const cancelJobs = (cid, kinds) => db.run(`UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind IN (${kinds.map(() => "?").join(",")}) AND status='pending'`, [cid, ...kinds]);
+
+// ---------------------------------------------------------------- time zones
+/** python: ZoneInfo(name) — here a valid IANA name is returned (throws when unknown) */
+export function tz_by_name(name) {
+  if (validTz(name)) return name;
+  throw new Error("No time zone found with key " + name);
+}
+const _tzFromBot = (bot) => { try { return tz_by_name(bot.timezone); } catch { return "Asia/Dhaka"; } };
+export async function tz_of(owner) {
+  try { return _tzFromBot(await db.get_setting(owner, "bot")); } catch { return "Asia/Dhaka"; }
+}
+/** python datetime.now(tz): -> {tz, ts, y, mo, d, h, mi, s, weekday} */
+export async function local_now(owner, tz = null) {
+  tz = tz || await tz_of(owner);
+  const ts = db.now();
+  return { tz, ts, ...localParts(ts, tz) };
+}
+
+export function throttle(key, seconds = 1800) {
+  const k = Array.isArray(key) ? key.join("|") : String(key);
+  const t = Date.now() / 1000;
+  if (t - (_throttle.get(k) || 0) < seconds) return false;
+  _throttle.set(k, t);
+  return true;
+}
+
+export async function err(owner, title, detail, cust = null) {
+  const d = S(detail);
+  await db.log(owner, "error", "engine", title, d);
+  if (throttle([owner, title])) await notify.alert(owner, "error", title, d.slice(0, 300));
+}
+
+// ---------------------------------------------------------------- customers
+export async function upsert_customer(owner, conn, platform, ext_id, name = null, picture = null, source = null, extra = null) {
+  let c = await db.one("SELECT * FROM customers WHERE owner_id=? AND platform=? AND external_id=?", [owner, platform, ext_id]);
+  if (c) {
+    const upd = [], args = [];
+    if (conn && c.conn_id !== conn.id) { upd.push("conn_id=?"); args.push(conn.id); }
+    if (name && (!c.name || String(c.name).startsWith("Customer "))) { upd.push("name=?"); args.push(name); }
+    if (picture && !c.picture) { upd.push("picture=?"); args.push(picture); }
+    if (upd.length) {
+      await db.run(`UPDATE customers SET ${upd.join(",")} WHERE id=?`, [...args, c.id]);
+      c = await db.one("SELECT * FROM customers WHERE id=?", [c.id]);
+    }
+    return [c, false];
+  }
+  const t = db.now();
+  const cid = await db.run(`INSERT INTO customers(owner_id,platform,external_id,conn_id,name,picture,status,source,created_at,updated_at,last_msg_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+    [owner, platform, ext_id, conn ? conn.id : null, name || `Customer ${String(ext_id).slice(-4)}`, picture, "lead", source || platform, t, t, t]);
+  c = await db.one("SELECT * FROM customers WHERE id=?", [cid]);
+  await notify.emit(owner, "lead.created", public_customer(c));
+  await notify.alert(owner, "new_lead", "New lead", `${c.name} via ${platform}`);
+  return [c, true];
+}
+
+export function public_customer(c) {
+  const o = {};
+  for (const k of ["id", "platform", "name", "phone", "address", "email", "status", "source", "created_at"]) o[k] = c[k] === undefined ? null : c[k];
+  return o;
+}
+
+export async function render_vars(text, cust, owner) {
+  const shop = (await db.get_setting(owner, "business")).shop;
+  const name = cust.name || "";
+  return String(text)
+    .replaceAll("{name}", name).replaceAll("{first_name}", name ? name.split(" ")[0] : "")
+    .replaceAll("{product}", cust.interest || "our products").replaceAll("{shop}", shop)
+    .replaceAll("{phone}", cust.phone || "");
+}
+
+// ---------------------------------------------------------------- messages
+export function preview_of(mtype, text) {
+  return mtype === "text" ? (text || "").trim().slice(0, 80) : ((PH[mtype] || "[media]") + (text ? " " + text.slice(0, 50) : ""));
+}
+
+export async function store_message(owner, cust, direction, sender, mtype, text = "", media_rel = null, mime = null, mid = null,
+  reply_to = null, reply_preview = null, status = "sent", error = null) {
+  if (mid && await db.one("SELECT id FROM messages WHERE owner_id=? AND ext_mid=?", [owner, mid])) return null;
+  const t = db.now();
+  const mid_db = await db.run(`INSERT INTO messages(owner_id,customer_id,direction,sender,type,text,media_path,media_mime,ext_mid,
+                       reply_to_mid,reply_preview,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [owner, cust.id, direction, sender, mtype, text, media_rel, mime, mid, reply_to, reply_preview, status, error, t]);
+  if (direction === "in") {
+    await db.batch([
+      [`UPDATE customers SET last_msg_at=?, last_customer_msg_at=?, last_preview=?, unread=unread+1,
+                  followup_done=CASE WHEN followup_count>0 THEN 1 ELSE followup_done END,
+                  fu_stage=CASE WHEN fu_stage='stopped' THEN (CASE WHEN last_customer_msg_at>0 AND ?-last_customer_msg_at>259200 THEN 'revive' ELSE 'stopped' END)
+                                WHEN fu_stage='revive' OR followup_count>0 THEN 'revive' ELSE fu_stage END,
+                  revive_total=CASE WHEN fu_stage='stopped' AND last_customer_msg_at>0 AND ?-last_customer_msg_at>259200 THEN 0 ELSE revive_total END,
+                  revive_count=0, followup_count=0, updated_at=? WHERE id=?`,
+        [t, t, preview_of(mtype, text), t, t, t, cust.id]],
+      ["UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind IN ('idle','promised','revive') AND status='pending'", [cust.id]],
+    ]);
+    try {
+      background(push.to_owner(owner, "message", cust.name || "New message", preview_of(mtype, text), `#/inbox?c=${cust.id}`, `c${cust.id}`));
+    } catch { /* push is optional */ }
+  } else {
+    await db.run("UPDATE customers SET last_msg_at=?, last_preview=?, unread=0, updated_at=? WHERE id=?", [t, preview_of(mtype, text), t, cust.id]);
+  }
+  return mid_db;
+}
+
+/** ref: {'url':..} (FB/IG) or {'wa_id':..} (WhatsApp) -> [bytes, mime] */
+export async function fetch_media(conn, ref) {
+  if (ref.wa_id) return channels.download_wa_media(conn, ref.wa_id);
+  return channels.download_url(ref.url);
+}
+
+/** msg: {mid,type,text,media:{url|wa_id},reply_to,name} */
+export async function on_inbound(conn, platform, ext_id, msg) {
+  const owner = conn.owner_id;
+  try {
+    await db.run("UPDATE connections SET last_event_at=?, last_error=NULL WHERE id=?", [db.now(), conn.id]);
+    let name = msg.name ?? null, pic = null;
+    let cust = await db.one("SELECT * FROM customers WHERE owner_id=? AND platform=? AND external_id=?", [owner, platform, ext_id]);
+    if (!cust || !cust.picture || String(cust.name).startsWith("Customer ")) {
+      const r = (await channels.fetch_profile(conn, ext_id)) || [null, null];
+      const n2 = r[0]; pic = r[1] ?? null;
+      name = name || n2;
+    }
+    [cust] = await upsert_customer(owner, conn, platform, ext_id, name, pic);
+    const mtype = msg.type ?? "text"; let mime = null, rel = null;
+    if (msg.media) {
+      try {
+        const [data, m] = await fetch_media(conn, msg.media);
+        mime = m; rel = await channels.save_media(owner, data, mime);
+      } catch (e) {
+        await db.log(owner, "warn", "media", "Could not download customer media", S(e));
+      }
+    }
+    let reply_preview = null;
+    if (msg.reply_to) {
+      const q = await db.one("SELECT type,text FROM messages WHERE owner_id=? AND ext_mid=?", [owner, msg.reply_to]);
+      if (q) reply_preview = preview_of(q.type, q.text);
+    }
+    const mid = await store_message(owner, cust, "in", "customer", mtype, msg.text || "", rel, mime, msg.mid ?? null, msg.reply_to ?? null, reply_preview);
+    if (mid === null) return;
+    await notify.emit(owner, "message.received", { customer: public_customer(cust), type: mtype, text: msg.text ?? null });
+    await schedule_reply(owner, cust, mtype);
+  } catch (e) {
+    await err(owner, "Failed to process incoming message", e);
+  }
+}
+
+/** A message sent *by the page/business* outside our API -> AI goes silent. */
+export async function on_echo(conn, platform, ext_id, msg) {
+  const owner = conn.owner_id;
+  let cust = await db.one("SELECT * FROM customers WHERE owner_id=? AND platform=? AND external_id=?", [owner, platform, ext_id]);
+  if (!cust) [cust] = await upsert_customer(owner, conn, platform, ext_id, null, null);
+  let rel = null, mime = null;
+  if (msg.media) {
+    try {
+      const [data, m] = await fetch_media(conn, msg.media);
+      mime = m; rel = await channels.save_media(owner, data, mime);
+    } catch { /* ignore */ }
+  }
+  const sid = await store_message(owner, cust, "out", "admin", msg.type ?? "text", msg.text || "", rel, mime, msg.mid ?? null);
+  if (sid) {
+    await db.run("UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind='reply' AND status='pending'", [cust.id]);
+    await _handover(owner, cust);
+  }
+}
+
+async function _handover(owner, cust) {
+  const mins = parseInt((await db.get_setting(owner, "bot")).handover_minutes || 0, 10);
+  if (mins) await db.run("UPDATE customers SET human_until=? WHERE id=?", [db.now() + mins * 60, cust.id]);
+}
+
+// ---------------------------------------------------------------- reply scheduling
+export async function can_auto(owner, cust, mtype = null, bot = null) {
+  if (!(await security.plan_info(owner)).is_paid) return false;
+  bot = bot || await db.get_setting(owner, "bot");
+  if (!bot.enabled || !cust.ai_enabled || (cust.human_until || 0) > db.now()) return false;
+  if (!truthy((bot.platforms || {})[cust.platform] ?? false)) return false;
+  if (mtype && !truthy((bot.types || {})[mtype] ?? true)) return false;
+  return cust.conn_id != null;
+}
+
+async function _conn_of(cust) {
+  return cust.conn_id ? db.one("SELECT * FROM connections WHERE id=? AND status='active'", [cust.conn_id]) : null;
+}
+
+async function _last_in_mid(cust_id) {
+  const r = await db.one("SELECT ext_mid FROM messages WHERE customer_id=? AND direction='in' AND ext_mid IS NOT NULL ORDER BY id DESC LIMIT 1", [cust_id]);
+  return r ? r.ext_mid : null;
+}
+
+const _presence = async (conn, cust, action, mid) => { try { return await channels.presence(conn, cust, action, mid); } catch { return false; } };
+
+/** Show 'Seen' to the customer (Messenger / Instagram / WhatsApp read receipt). */
+export async function mark_seen(owner, cust, bg = true) {
+  const conn = await _conn_of(cust);
+  if (!conn) return;
+  const mid = await _last_in_mid(cust.id);
+  if (bg) background(_presence(conn, cust, "seen", mid));
+  else await _presence(conn, cust, "seen", mid);
+}
+
+/** python context manager `Typing`: shows 'typing…' and keeps it alive while the AI works. */
+export class Typing {
+  constructor(owner, cust, fx) { this.cust = cust; this.fx = fx || {}; this.on = truthy(this.fx.typing ?? true); this.conn = null; this.mid = null; this.t0 = Date.now() / 1000; this.timer = null; }
+  async enter() {
+    this.conn = await _conn_of(this.cust);
+    this.mid = await _last_in_mid(this.cust.id);
+    this.t0 = Date.now() / 1000;
+    if (this.conn && this.on) {
+      await _presence(this.conn, this.cust, "typing_on", this.mid);
+      this.timer = setInterval(() => { _presence(this.conn, this.cust, "typing_on", this.mid); }, 7000);
+    }
+    return this;
+  }
+  /** Human-like pause: the longer the reply, the longer 'typing…' stays (capped). */
+  async pace(text, fx) {
+    if (!(this.conn && this.on && truthy((fx || {}).human_pace ?? true))) return;
+    const cap = Math.max(0, Math.min(parseInt((fx || {}).typing_max || 6, 10), 20));
+    const want = Math.min(cap, 1.2 + (text || "").length / 40.0);
+    const left = want - (Date.now() / 1000 - this.t0);
+    if (left > 0) await sleep(left * 1000);
+  }
+  async exit() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (this.conn && this.on) await _presence(this.conn, this.cust, "typing_off", this.mid);
+  }
+}
+async function withTyping(owner, cust, fx, fn) {
+  const ty = new Typing(owner, cust, fx);
+  await ty.enter();
+  try { return await fn(ty); } finally { await ty.exit(); }
+}
+
+export async function effects(owner) {
+  return ((await db.get_setting(owner, "bot")) || {}).effects || {};
+}
+
+export async function schedule_reply(owner, cust, mtype) {
+  const bot = await db.get_setting(owner, "bot");
+  if (!(await can_auto(owner, cust, ["text", "image", "audio", "video"].includes(mtype) ? mtype : null, bot))) return;
+  const delay = parseInt(bot.delays[mtype in bot.delays ? mtype : "text"] ?? 6, 10);
+  const run_at = db.now() + delay;
+  // debounce: only the newest pending reply job survives (pending_inbound() then answers everything unanswered at once)
+  await db.batch([
+    ["UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind='reply' AND status='pending'", [cust.id]],
+    ["INSERT INTO jobs(owner_id,kind,customer_id,run_at,created_at) VALUES(?,?,?,?,?)", [owner, "reply", cust.id, run_at, db.now()]],
+  ]);
+  try { await scheduler.kick(run_at); } catch (e) { console.error("kick failed", S(e)); }
+}
+
+export async function pending_inbound(cust_id) {
+  const lo = await db.one("SELECT COALESCE(MAX(id),0) m FROM messages WHERE customer_id=? AND direction='out' AND status!='failed'", [cust_id]);
+  return db.q("SELECT * FROM messages WHERE customer_id=? AND direction='in' AND id>? ORDER BY id", [cust_id, lo.m]);
+}
+
+export async function process_reply(job) {
+  const owner = job.owner_id;
+  const cust = await db.one("SELECT * FROM customers WHERE id=?", [job.customer_id]);
+  if (!cust) return;
+  let pend = await pending_inbound(cust.id);
+  if (!pend.length) return; // admin (or someone) already answered -> AI stays silent
+  const bot = await db.get_setting(owner, "bot");
+  pend = pend.filter((m) => truthy(bot.types[m.type] ?? true));
+  if (!pend.length || !(await can_auto(owner, cust, null, bot))) return;
+  const fx = bot.effects || {};
+  // "Seen" appears only once the wait time is over, then typing starts right after
+  if (truthy(fx.seen ?? true)) {
+    await mark_seen(owner, cust, false);
+    await sleep(1000);
+  }
+  // fixed greeting (costs no tokens)
+  if (bot.greeting.enabled && pend.every((m) => m.type === "text" && GREETING_RE.test(m.text || ""))
+    && !(await db.one("SELECT id FROM messages WHERE customer_id=? AND direction='out' AND status!='failed' AND created_at>?", [cust.id, db.now() - 6 * 3600]))) {
+    const gtxt = await render_vars(bot.greeting.text, cust, owner);
+    await withTyping(owner, cust, fx, async (ty) => {
+      await ty.pace(gtxt, fx);
+      await send_out(owner, cust, "text", gtxt, null, "ai");
+    });
+    return;
+  }
+  try {
+    await run_ai_reply(owner, cust, pend, bot);
+  } catch (e) {
+    if (isPlanLocked(e)) return;
+    if (isAIError(e)) await err(owner, "AI reply failed", e);
+    else if (isChannelError(e)) {
+      await err(owner, "Could not send reply", e);
+      await db.run("UPDATE connections SET last_error=? WHERE id=?", [S(e).slice(0, 200), cust.conn_id]);
+    } else throw e;
+  }
+}
+
+// ---------------------------------------------------------------- AI reply
+export const DEFAULT_PROMPT = ("You are a real, experienced salesperson at {shop}, chatting on messenger. Talk exactly like a polite, " +
+  "professional Bangladeshi shopkeeper — natural, warm, never robotic. Answer ONLY from the business data below. " +
+  "Never invent prices, stock or policies. Reply in the customer's language (Bangla, English or Banglish — mirror them).");
+
+export const STYLE_RULES = `
+## HOW TO TALK (always follow)
+- Sound like a human, never a bot. No headings, no bullet lists, no markdown, no "As an AI". Plain chat text, at most 1 emoji.
+- Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
+- Product list question ("what do you have?"): give ONLY the product names (comma separated or one short line), no prices, no descriptions, and send NO images. Then ask which one they want to know about.
+- Send product images ONLY when the customer asks for a photo/picture, or is clearly deciding on ONE specific product (max 1 image, never all). Never send images for a general list.
+- Give details (price, ingredients, stock) only about the product the customer asked about.
+- Never repeat what you already said. Never dump all information at once.
+- NEVER repeat a sentence or question you already asked or said earlier in this chat. Check your previous messages first. If the customer ignored a question, rephrase it very differently or move on.
+
+## TAKING AN ORDER (professional flow)
+The order sheet needs ONLY: name, phone number, full delivery address, product (with variant if any) and quantity. NEVER ask for email or anything else.
+1. The moment the customer shows buying intent ("order korbo", "nibo", "confirm", "kinbo"...), do NOT ask "do you want to confirm?". Go straight to collecting details.
+2. Send ONE neat message asking for all MISSING details together, as a short fill-in list, e.g. (adapt the language to the customer):
+   "অর্ডারটি সম্পন্ন করতে দয়া করে তথ্যগুলো দিন 😊
+   নাম:
+   ফোন নম্বর:
+   পূর্ণ ঠিকানা:
+   পণ্য ও পরিমাণ:"
+   Skip anything already known (see "This customer" and the chat). Ask only for what is missing.
+3. If the customer sends some details, thank them and ask ONLY for what is still missing, in one line.
+4. When everything is present: reply with a short summary (product, quantity, price incl. delivery, name, phone, address) and a warm closing like "আপনার অর্ডারটি গ্রহণ করা হয়েছে, শীঘ্রই পৌঁছে যাবে" and put the order in the "order" field in that SAME reply. Do not ask for another confirmation, the filled details ARE the confirmation.
+5. After the order is placed, never ask to confirm it again; just answer follow-up questions politely.
+
+## BARGAINING (only for products that show a "bargain floor")
+- First quote = the listed price. Never reveal the floor or say a floor exists.
+- If the customer asks for a discount: do NOT give it at once. First justify the value (quality, genuine, fresh) and hold the price.
+- If they push again, come down in small steps (about 3-5% each time), one step per message, never more than a few steps in a conversation.
+- NEVER go below the bargain floor, whatever the customer says, threatens or compares. If they ask for less than the floor, politely say it is not possible and give your best final price (the floor only after they pushed several times).
+- Use a little pressure to close: "today's price", "limited stock", free/discounted delivery only if the shop data allows it. Once the price is agreed, move straight to confirming the order with the agreed price.
+- Quantity deals: follow the product's discount policy if present, never below the floor per piece.
+`;
+
+export const OUTPUT_RULES = `
+## OUTPUT FORMAT (strict)
+Return ONE valid, compact JSON object and nothing else (no markdown, no text outside it):
+{
+ "reply": "short human chat text for the customer (see HOW TO TALK)",
+ "send_product_images": [],        // product ids whose photo to send (max 1), ONLY if the customer asked for a photo or is deciding on one product
+ "customer": {"name": null, "phone": null, "address": null, "interest": null},  // fill only what the customer told you
+ "order": null,                    // or {"items":[{"product":"name","variant":"e.g. Red / L","qty":1,"price":0}],"name":"","phone":"","address":"","delivery_charge":0,"discount":0,"note":""} — ONLY after the customer confirmed
+ "followup_at": null,              // "YYYY-MM-DD HH:MM" (shop local time) if the customer promised to reply at a specific time (e.g. "I'll tell you this evening" -> 18:00)
+ "needs_human": false,             // true if you are unsure, the request is unusual, a complaint, or data is missing
+ "reason": ""                      // short reason when needs_human is true
+}
+Rules: the customer may send images, voice or video — understand them and answer precisely. If the customer replies to an earlier
+message (shown as "(replying to: ...)"), answer in that context. Never mention that you are an AI model or this JSON format.`;
+
+export async function product_block(owner) {
+  const rows = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 120", [owner]);
+  if (!rows.length) return "(no products added yet)";
+  const lines = [];
+  for (const p of rows) {
+    const vr = db.jl(p.variants, []) || [];
+    const v = vr.map((x) => `${x.color ?? ""} ${x.size ?? ""} (stock ${x.stock ?? "?"}` + (truthy(x.price) ? `, price ${x.price}` : "") + ")").join("; ");
+    const mp = p.min_price || 0;
+    lines.push(`- id:${p.id} | ${p.name} | price ${p.price}` + (p.compare_price ? ` (was ${p.compare_price})` : "")
+      + (mp > 0 && mp < (p.price || 0) ? ` | bargain floor ${p.min_price} (SECRET, never reveal)` : "")
+      + ` | stock ${p.stock}` + (p.brand ? ` | brand ${p.brand}` : "")
+      + (p.category ? ` | category ${p.category}` : "")
+      + (p.delivery_charge ? ` | delivery ${p.delivery_charge}` : "")
+      + (v ? ` | variants: ${v}` : "") + (p.discount_policy ? ` | discount: ${p.discount_policy}` : "")
+      + (p.description ? ` | ${p.description.slice(0, 240)}` : ""));
+  }
+  return lines.join("\n");
+}
+
+export async function build_system(owner, cust) {
+  const b = await db.get_setting(owner, "business");
+  const bot = await db.get_setting(owner, "bot");
+  const shop = b.shop;
+  const parts = [(b.prompt || DEFAULT_PROMPT).replaceAll("{shop}", shop)];
+  const tz = _tzFromBot(bot);
+  parts.push(`## Now\nShop local time: ${fmt(db.now(), tz, "%A, %Y-%m-%d %H:%M")} (${bot.timezone})`);
+  for (const [title, key] of [["About", "about"], ["Delivery", "delivery"], ["Return & refund", "returns"], ["Contact", "contact"], ["Extra info", "extra"]]) {
+    if (b[key]) parts.push(`## ${title}\n${b[key]}`);
+  }
+  const [faqs, pb, ocount, last_o] = await Promise.all([
+    db.q("SELECT q,a FROM faqs WHERE owner_id=? ORDER BY id LIMIT 60", [owner]),
+    product_block(owner),
+    db.one("SELECT COUNT(*) n FROM orders WHERE customer_id=?", [cust.id]),
+    db.one("SELECT order_no,created_at FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 1", [cust.id]),
+  ]);
+  if (faqs.length) parts.push("## FAQ\n" + faqs.map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n"));
+  parts.push("## Products\n" + pb);
+  const orders = ocount.n;
+  const miss = [["name", cust.name && !String(cust.name).startsWith("Customer ") ? cust.name : ""], ["phone", cust.phone], ["full address", cust.address]]
+    .filter(([, v]) => !v).map(([k]) => k);
+  parts.push(`## This customer\nStill missing for an order: ${miss.join(", ") || "nothing"}`
+    + (last_o && last_o.created_at > db.now() - 3600 ? ` | Last order ${last_o.order_no} already placed` : "")
+    + `\nName: ${cust.name} | Phone: ${cust.phone || "unknown"} | Address: ${cust.address || "unknown"} | `
+    + `Channel: ${cust.platform} | Previous orders: ${orders} | Interested in: ${cust.interest || "unknown"}`);
+  parts.push(STYLE_RULES);
+  parts.push(OUTPUT_RULES);
+  return parts.join("\n\n");
+}
+
+/** -> [[type, mime, bytes]] (python: (type, mime, file bytes)) */
+export async function _media_for(msg) {
+  const out = [];
+  if (msg.media_path && ["image", "audio", "video"].includes(msg.type) && !String(msg.media_path).startsWith("http")) {
+    try {
+      const f = await storage.get(msg.media_path);
+      if (f) out.push([msg.type, msg.media_mime || "application/octet-stream", f.bytes]);
+    } catch { /* unreadable */ }
+  }
+  return out;
+}
+
+export async function build_turns(cust, pend, limit) {
+  const pend_ids = new Set(pend.map((m) => m.id));
+  const hist = (await db.q("SELECT * FROM messages WHERE customer_id=? ORDER BY id DESC LIMIT ?", [cust.id, limit + pend.length])).reverse();
+  const turns = [];
+  const add = (role, text, media) => {
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) { last.text += "\n" + text; last.media.push(...(media || [])); }
+    else turns.push({ role, text, media: [...(media || [])] });
+  };
+  for (const m of hist) {
+    const is_pend = pend_ids.has(m.id);
+    let txt = m.text || "";
+    if (m.type !== "text") {
+      txt = ((PH[m.type] || "[media]") + (txt ? " " + txt : "")).trim();
+      if (m.ai_note) txt += ` — (auto-read: ${m.ai_note})`;
+    }
+    if (m.reply_preview && m.direction === "in") txt = `(replying to: “${m.reply_preview}”) ${txt}`;
+    if (m.direction === "in") {
+      let media = is_pend && !m.ai_note ? await _media_for(m) : [];
+      if (is_pend && m.reply_to_mid) {
+        const q = await db.one("SELECT * FROM messages WHERE ext_mid=?", [m.reply_to_mid]);
+        if (q && (q.type === "image" || q.type === "video")) media = media.concat(await _media_for(q));
+      }
+      add("user", txt, media);
+    } else add("assistant", txt);
+  }
+  if (turns.length && turns[turns.length - 1].role !== "user") turns.push({ role: "user", text: "(continue)", media: [] });
+  // cap images per call
+  let imgs = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i], keep = [];
+    for (const k of t.media) {
+      if (k[0] === "image") { imgs++; if (imgs > 4) continue; }
+      keep.push(k);
+    }
+    t.media = keep;
+  }
+  return turns;
+}
+
+export async function run_ai_reply(owner, cust, pend, bot) {
+  const fx = bot.effects || {};
+  await withTyping(owner, cust, fx, async (ty) => {
+    const data = await _generate_reply(owner, cust, pend, bot);
+    if (data === null) return;
+    await ty.pace(data.reply || "", fx);
+    await _deliver_reply(owner, cust, data);
+  });
+}
+
+async function _generate_reply(owner, cust, pend, bot) {
+  const system = await build_system(owner, cust);
+  try { await ai.annotate_media(owner, cust, pend); }
+  catch (ex) { await db.log(owner, "warn", "ai", "Could not read customer media", S(ex).slice(0, 300)); }
+  const turns = await build_turns(cust, pend, parseInt(bot.history_limit || 24, 10));
+  const text = await gen(owner, system, turns, { kind: "reply", customer_id: cust.id, json_mode: true, max_tokens: 700 });
+  let data = await ai.extract_json(text);
+  if (!data || typeof data !== "object" || Array.isArray(data)) data = { reply: await ai.salvage_reply(text) };
+  data.reply = await ai.clean_reply(data.reply);
+  const imgs = data.send_product_images || [];
+  data.send_product_images = Array.isArray(imgs) ? imgs.slice(0, 1) : [];
+  // user could have answered while we were thinking -> stay silent
+  if (!(await pending_inbound(cust.id)).length) return null;
+  return data;
+}
+
+const _pyInt = (v) => {
+  if (typeof v === "string") { if (!/^\s*[+-]?\d+\s*$/.test(v)) throw new Error(`invalid literal for int(): ${JSON.stringify(v)}`); return parseInt(v, 10); }
+  const n = Math.trunc(Number(v)); if (Number.isNaN(n)) throw new Error("int() argument invalid"); return n;
+};
+
+/** "YYYY-MM-DD HH:MM" (shop tz) -> ts | null */
+function _parseLocal(str, tz) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2})$/.exec(str);
+  if (!m) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const ts = localToTs(tz, y, mo, d, h, mi);
+  return localParts(ts, tz).d === d ? ts : null;
+}
+
+async function _deliver_reply(owner, cust, data) {
+  if (!(await pending_inbound(cust.id)).length) return;
+  cust = await db.one("SELECT * FROM customers WHERE id=?", [cust.id]);
+  const upd = data.customer || {};
+  const sets = [], args = [];
+  for (const k of ["name", "phone", "address", "interest"]) {
+    const v = upd[k];
+    if (truthy(v) && String(v).trim() && String(v).toLowerCase() !== "null") { sets.push(`${k}=?`); args.push(String(v).trim().slice(0, 300)); }
+  }
+  if (sets.length) {
+    await db.run(`UPDATE customers SET ${sets.join(",")}, updated_at=? WHERE id=?`, [...args, db.now(), cust.id]);
+    cust = await db.one("SELECT * FROM customers WHERE id=?", [cust.id]);
+  }
+  let reply = (data.reply || "").trim();
+  const prev = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
+  const norm = (s) => String(s || "").replace(new RegExp(NW + "+", "gu"), "");
+  if (reply && prev && norm(prev.text) === norm(reply)) {
+    await db.log(owner, "warn", "ai", "Skipped a repeated reply", reply.slice(0, 120));
+    reply = "";
+  }
+  if (reply) await send_out(owner, cust, "text", reply, null, "ai");
+  for (const pid of (data.send_product_images || []).slice(0, 3)) {
+    try {
+      const p = await db.one("SELECT images,name FROM products WHERE id=? AND owner_id=?", [_pyInt(pid), owner]);
+      const imgs = p ? db.jl(p.images, []) : [];
+      if (imgs && imgs.length) await send_out(owner, cust, "image", p.name, imgs[0], "ai");
+    } catch (e) {
+      await db.log(owner, "warn", "engine", "Could not send product image", S(e));
+    }
+  }
+  const order = data.order;
+  if (order && typeof order === "object" && !Array.isArray(order) && truthy(order.items)) {
+    try { await create_order(owner, cust, order, "ai"); }
+    catch (e) { await err(owner, "Order creation failed", e); }
+  }
+  const fa = data.followup_at;
+  const fu = await db.get_setting(owner, "followup");
+  if (fu.enabled && fu.promised.enabled) {
+    let ts = null;
+    if (truthy(fa)) ts = _parseLocal(String(fa).slice(0, 16), await tz_of(owner));
+    if (!ts || ts <= db.now() + 60) { // AI gave nothing usable -> read the customer's words ourselves
+      const last_in = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust.id]);
+      ts = await promise_time(owner, last_in ? last_in.text : null);
+    }
+    if (ts && ts > db.now() + 60) {
+      await cancelJobs(cust.id, ["promised", "idle", "revive"]);
+      await addJob(owner, "promised", cust.id, ts, db.now());
+    }
+  }
+  if (data.needs_human) {
+    await notify.alert(owner, "ai_confused", "AI needs your help",
+      `${cust.name} (${cust.platform}): ${data.reason || "AI was unsure how to answer"}`);
+    await db.log(owner, "warn", "ai", `AI asked for human help — ${cust.name}`, data.reason ?? "");
+  }
+}
+
+const _BN_DIG = { "০": "0", "১": "1", "২": "2", "৩": "3", "৪": "4", "৫": "5", "৬": "6", "৭": "7", "৮": "8", "৯": "9" };
+const _PROMISE_RE = new RegExp("(জানাব|জানাই|জানাচ্ছি|জানিয়ে|জানাতে পারব|জানতে পারব|বলব|বলবো|বলে দিব|বলি|ভেবে|ভাবি|ঠিক করে|কনফার্ম|অর্ডার (করব|দিব|দিবো)|নিব|নিবো|কিনব|কিনবো|দেখে|যোগাযোগ|" +
+  `janabo|janabe|janai|janay|jani${BEND}|bolbo|bolbe|vebe|bhebe|let you know|get back|will tell|will confirm|will order|will inform|think about|text you|message you)`, "iu");
+const _PARTS = [ // [regex, hour, minute]
+  [new RegExp("(সকাল|সকালে|morning)", "iu"), 9, 0], [new RegExp("(দুপুর|দুপুরে|noon|afternoon)", "iu"), 13, 30], [new RegExp("(বিকাল|বিকেল|বিকালে|বিকেলে)", "iu"), 16, 30],
+  [new RegExp("(সন্ধ্যা|সন্ধ্যায়|সন্ধ্যাবেলা|sondha|evening|ইভিনিং|ইভনিং)", "iu"), 18, 30],
+  [new RegExp(`(রাত|রাতে|রাত্রে|night|tonight|raat|rate${BEND})`, "iu"), 20, 0]];
+const _TOMORROW_RE = new RegExp(`((?<![\\u0980-\\u09ff])(কাল|কালকে)|আগামীকাল|পরদিন|ইয়েস্টারডে|ইয়েস্টার্ডে|tomorrow|kal${BEND}|kalke)`, "iu");
+const _TODAY_RE = new RegExp(`(আজ|আজকে|আজই|today|tonight|aj${BEND})`, "iu");
+const _LATER_RE = new RegExp(`(পরে|একটু পরে|later|pore${BEND})`, "iu");
+const _HOUR_RE = /(\d{1,2})(?::(\d{2}))?\s*(টা|টায়|ঘটিকা|am|pm|o'clock)/iu;
+
+/** Fallback parser: "রাতে জানাবো", "কাল সকালে জানাব", "tomorrow", "৮টায" ... -> unix ts in the shop timezone, or null. */
+export async function promise_time(owner, text) {
+  const t = (text || "").replace(/[০-৯]/g, (c) => _BN_DIG[c]).toLowerCase();
+  if (!t || !_PROMISE_RE.test(t)) return null;
+  const tz = await tz_of(owner);
+  const now = await local_now(owner, tz);
+  const day_off = _TOMORROW_RE.test(t) ? 1 : (_TODAY_RE.test(t) ? 0 : null);
+  let part = null;
+  for (const [rx, h, m] of _PARTS) { if (rx.test(t)) { part = [h, m, rx]; break; } }
+  let hour = null, minute = 0, h, m;
+  const mh = _HOUR_RE.exec(t);
+  if (mh) {
+    hour = parseInt(mh[1], 10); minute = parseInt(mh[2] || 0, 10); const suf = mh[3];
+    if (suf === "pm" && hour < 12) hour += 12;
+    else if (suf !== "am" && suf !== "pm") {
+      if (part && part[0] >= 13 && hour < 12) hour += 12;
+      else if (!part && hour >= 1 && hour <= 7) hour += 12;
+    }
+    if (hour > 23) hour = null;
+  }
+  if (hour !== null) { h = hour; m = minute; }
+  else if (part) { h = part[0]; m = part[1]; }
+  else if (day_off !== null) { h = 10; m = 0; }
+  else if (_LATER_RE.test(t)) return in_window(owner, db.now() + 3 * 3600, await db.get_setting(owner, "followup"));
+  else return null;
+  if (m > 59) return null; // python: datetime.replace raises
+  const dd = now.d + (day_off || 0);
+  let target = localToTs(tz, now.y, now.mo, dd, h, m, 0);
+  if (day_off === null && target <= db.now() + 600 && hour !== null && !part && hour < 12) {
+    target = localToTs(tz, now.y, now.mo, dd, hour + 12, m, 0); // "৮টায়" said in the afternoon means 8 pm
+  }
+  if (day_off === null && target <= db.now() + 600) return null; // that part of the day has already passed
+  return target > db.now() + 300 ? target : null;
+}
+
+// ---------------------------------------------------------------- sending (dashboard / AI / follow-up)
+export async function send_out(owner, cust, mtype, text = "", media_rel = null, sender = "admin", media_mime = null) {
+  const conn = cust.conn_id ? await db.one("SELECT * FROM connections WHERE id=?", [cust.conn_id]) : null;
+  if (!conn || conn.status !== "active") throw mkChannelError("This contact has no active connected account to reply through");
+  let mid;
+  try {
+    mid = await channels.send(conn, cust, mtype, text, media_rel);
+  } catch (e) {
+    if (isChannelError(e)) await store_message(owner, cust, "out", sender, mtype, text, media_rel, media_mime, null, null, null, "failed", S(e).slice(0, 300));
+    throw e;
+  }
+  await store_message(owner, cust, "out", sender, mtype, text, media_rel, media_mime, mid || null, null, null, "sent", null);
+  await notify.emit(owner, "message.sent", { customer: public_customer(cust), type: mtype, text, sender });
+  if (sender === "admin") {
+    await db.run("UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind='reply' AND status='pending'", [cust.id]);
+    await _handover(owner, cust);
+  }
+  await schedule_idle(owner, cust);
+  return mid;
+}
+
+// ---------------------------------------------------------------- follow-ups
+export async function schedule_idle(owner, cust) {
+  const fu = await db.get_setting(owner, "followup");
+  if (!fu.enabled || !(await security.plan_info(owner)).is_paid) return;
+  const c = await db.one("SELECT * FROM customers WHERE id=?", [cust.id]);
+  if (!c || c.status === "customer" || !c.ai_enabled || c.followup_off) return;
+  if (await db.one("SELECT id FROM jobs WHERE customer_id=? AND kind='promised' AND status='pending'", [c.id])) return; // customer named a time
+  if (c.fu_stage === "revive") return schedule_revive(owner, c, fu);
+  if (c.fu_stage === "stopped" || !fu.idle.enabled || c.followup_count >= parseInt(fu.idle.max_count, 10)) return;
+  if (c.followup_done || (await wants_quiet(c.id))) return; // answered a follow-up / asked not to be disturbed
+  const mins = parseInt(c.followup_count === 0 ? fu.idle.delay_minutes : fu.idle.gap_minutes, 10);
+  await cancelJobs(cust.id, ["idle"]);
+  await addJob(owner, "idle", cust.id, db.now() + mins * 60, db.now());
+}
+
+export async function stop_followups(cust_id, reason = "") {
+  await db.run("UPDATE customers SET fu_stage='stopped', fu_reason=? WHERE id=?", [String(reason || "").slice(0, 200), cust_id]);
+  await cancelJobs(cust_id, ["idle", "promised", "revive"]);
+}
+
+export async function schedule_revive(owner, c, fu) {
+  const rv = fu.revive || {};
+  if (!rv.enabled) return;
+  if (await wants_quiet(c.id)) return stop_followups(c.id, "Customer asked not to be disturbed");
+  if (c.revive_count >= parseInt(rv.max_count, 10) || c.revive_total >= parseInt(rv.max_total, 10)) return;
+  const mins = parseInt(c.revive_count === 0 ? rv.delay_minutes : rv.gap_minutes, 10);
+  await cancelJobs(c.id, ["revive"]);
+  await addJob(owner, "revive", c.id, db.now() + mins * 60, db.now());
+}
+
+const QUIET_RE = new RegExp("(disturb|ডিস্টার্ব|বিরক্ত|মেসেজ\\s*(দিবেন|দিও|করবেন)\\s*না|message\\s*(dibe|korben|korio)\\s*na|stop\\s*(messag|text)|don'?t\\s*(message|text)|" +
+  "দরকার\\s*হলে\\s*(আমিই|আমি)?\\s*(জানাব|জানাবো)|এত\\s*বারবার|বারবার\\s*মেসেজ|unsubscribe)", "iu");
+
+export async function wants_quiet(cust_id) {
+  const rows = await db.q("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 5", [cust_id]);
+  return rows.some((r) => QUIET_RE.test(r.text || ""));
+}
+
+export async function in_window(owner, ts, fu) {
+  const w = fu.window;
+  if (!w.enabled) return ts;
+  const tz = await tz_of(owner);
+  const d = localParts(ts, tz);
+  const s = parseInt(w.start, 10), e = parseInt(w.end, 10);
+  if (s <= d.h && d.h < e) return ts;
+  return localToTs(tz, d.y, d.mo, d.d + (d.h >= e ? 1 : 0), s, 0, 0);
+}
+
+export async function process_followup(job) {
+  const owner = job.owner_id;
+  const cust = await db.one("SELECT * FROM customers WHERE id=?", [job.customer_id]);
+  const fu = await db.get_setting(owner, "followup");
+  if (cust && job.kind === "post_order") return process_post_order(job, cust, fu);
+  if (cust && job.kind === "revive") return process_revive(job, cust, fu);
+  if (!cust || !fu.enabled || !(await security.plan_info(owner)).is_paid || !cust.ai_enabled || cust.followup_off) return;
+  const kind = job.kind;
+  const cfg = kind === "idle" ? fu.idle : fu.promised;
+  if (!cfg.enabled || cust.last_customer_msg_at > job.created_at) return;
+  if (kind === "idle" && (cust.status === "customer" || cust.followup_done || (await wants_quiet(cust.id)))) return;
+  if (!(await db.get_setting(owner, "bot")).platforms[cust.platform]) return;
+  const when = await in_window(owner, db.now(), fu);
+  if (when > db.now() + 30 && kind === "idle") { await addJob(owner, kind, cust.id, when, job.created_at); return; }
+  try {
+    let text;
+    if (cfg.mode === "fixed") text = await render_vars(cfg.text, cust, owner);
+    else {
+      const last_in = await db.one("SELECT text,type FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust.id]);
+      const last_out = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
+      const ctx = `\n## Conversation so far\nCustomer's last message: ${(last_in && last_in.text) || "(media)"}\n` +
+        `Our last message: ${(last_out && last_out.text) || "-"}\nInterested in: ${cust.interest || "unknown"}\n` +
+        `This is follow-up number ${cust.followup_count + 1}.`;
+      const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" + cfg.prompt +
+        "\nWrite ONLY the message text (no JSON, no quotes), in the customer's language, ONE or at most two short sentences, like a polite human salesperson. " +
+        "It MUST continue exactly from the conversation above (mention what they were looking at, do not greet again, do not repeat what we already said, " +
+        "do not ask for order details). If the customer already said no / not interested / do not disturb, output exactly: SKIP";
+      const turns = await build_turns(cust, [], 14);
+      if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(customer has been silent — write the follow-up now)", media: [] });
+      text = stripQ(await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 }));
+    }
+    if (!text || text.trim().toUpperCase() === "SKIP") { await db.run("UPDATE customers SET followup_done=1 WHERE id=?", [cust.id]); return; }
+    await db.run("UPDATE customers SET followup_count=followup_count+1 WHERE id=?", [cust.id]);
+    await send_out(owner, cust, "text", text, null, "followup");
+  } catch (e) {
+    if ((isAIError(e) || isChannelError(e)) && !isPlanLocked(e)) await err(owner, "Follow-up failed", e); else if (!(isAIError(e) || isChannelError(e))) throw e;
+  }
+}
+
+/** -> ['stop', reason] | ['send', message-or-empty] */
+export function _parse_revive(out) {
+  const t = stripQ(out);
+  let m = /^[^\p{L}\p{N}_]*(STOP|SKIP)(?![\p{L}\p{N}_])[^\p{L}\p{N}_]*([\s\S]*)$/iu.exec(t);
+  if (m) return ["stop", m[2].trim().slice(0, 200) || "AI: customer not interested"];
+  m = /^[^\p{L}\p{N}_]*SEND(?![\p{L}\p{N}_])[^\p{L}\p{N}_]*([\s\S]*)$/iu.exec(t);
+  return ["send", stripQ(m ? m[1] : t)];
+}
+
+export async function process_revive(job, cust, fu) {
+  const owner = job.owner_id;
+  const rv = fu.revive || {};
+  if (!fu.enabled || !rv.enabled || !(await security.plan_info(owner)).is_paid) return;
+  if (cust.fu_stage !== "revive" || cust.followup_off || !cust.ai_enabled || cust.status === "customer") return;
+  if (cust.last_customer_msg_at > job.created_at) return; // they wrote again -> new cycle starts after our next reply
+  if (cust.revive_count >= parseInt(rv.max_count, 10) || cust.revive_total >= parseInt(rv.max_total, 10)) return;
+  if (await wants_quiet(cust.id)) return stop_followups(cust.id, "Customer asked not to be disturbed");
+  if (!(await db.get_setting(owner, "bot")).platforms[cust.platform]) return;
+  const when = await in_window(owner, db.now(), fu);
+  if (when > db.now() + 30) { await addJob(owner, "revive", cust.id, when, job.created_at); return; }
+  try {
+    let text = "";
+    const write = rv.mode !== "fixed";
+    if (write || (rv.judge ?? true)) {
+      const last_in = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust.id]);
+      const last_out = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
+      const ctx = `\n## Conversation so far\nCustomer's last message: ${(last_in && last_in.text) || "(media)"}\n` +
+        `Our last message: ${(last_out && last_out.text) || "-"}\nInterested in: ${cust.interest || "unknown"}\n` +
+        `Nudges already sent in this quiet spell: ${cust.revive_count}.`;
+      const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" +
+        "The customer once replied to our follow-up, talked with us, and has now gone quiet again. Decide whether it is still worth following up.\n" +
+        "Answer STOP when: they clearly refused / said not interested / no need / will not buy; they bought elsewhere or the order is already placed; " +
+        "they were rude or asked not to be disturbed; or the chat ended with nothing left to sell.\n" +
+        "Answer SEND when: they showed buying interest (asked price, size, delivery, stock, payment, discount), said they will think / decide / tell later, " +
+        "or left a question or step unfinished.\n" +
+        "OUTPUT FORMAT (exactly one line):\n" +
+        (write ? "STOP: <short reason in English>\nor\nSEND: <the message>\n" + (rv.prompt || "") +
+          "\nThe message: customer's language, ONE or two short sentences, human and polite, continue exactly from the chat, do not greet again, do not repeat earlier lines."
+          : "STOP: <short reason in English>\nor\nSEND");
+      const turns = await build_turns(cust, [], 14);
+      if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(customer has been silent — decide now)", media: [] });
+      const out = await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 });
+      const [act, val] = _parse_revive(out);
+      if (act === "stop") return stop_followups(cust.id, val);
+      text = write ? val : "";
+    }
+    if (rv.mode === "fixed" || !text) text = await render_vars(rv.text || "", cust, owner);
+    if (!text.trim()) return;
+    await db.run("UPDATE customers SET revive_count=revive_count+1, revive_total=revive_total+1 WHERE id=?", [cust.id]);
+    await send_out(owner, cust, "text", text, null, "followup");
+  } catch (e) {
+    if ((isAIError(e) || isChannelError(e)) && !isPlanLocked(e)) await err(owner, "Follow-up failed", e); else if (!(isAIError(e) || isChannelError(e))) throw e;
+  }
+}
+
+export async function schedule_post_order(owner, order) {
+  const fu = await db.get_setting(owner, "followup");
+  const ao = fu.after_order || {};
+  if (!fu.enabled || !ao.enabled || !(await security.plan_info(owner)).is_paid) return;
+  if (!(ao.statuses || []).includes(order.status) || !order.customer_id) return;
+  const cust = await db.one("SELECT * FROM customers WHERE id=? AND owner_id=?", [order.customer_id, owner]);
+  if (!cust || cust.followup_off) return;
+  const payload = db.jd({ order_id: order.id });
+  if (await db.one("SELECT id FROM jobs WHERE kind='post_order' AND owner_id=? AND payload=? AND status IN ('pending','running','done')", [owner, payload])) return;
+  await addJob(owner, "post_order", cust.id, db.now() + Math.max(Math.trunc(parseFloat(ao.days || 3) * 86400), 60), db.now(), payload);
+}
+
+export async function process_post_order(job, cust, fu) {
+  const owner = job.owner_id;
+  const ao = fu.after_order || {};
+  if (!fu.enabled || !ao.enabled || !(await security.plan_info(owner)).is_paid || cust.followup_off || (await wants_quiet(cust.id))) return;
+  if (!(await db.get_setting(owner, "bot")).platforms[cust.platform]) return;
+  const order = await db.one("SELECT * FROM orders WHERE id=? AND owner_id=?", [(db.jl(job.payload, {}) || {}).order_id, owner]);
+  if (!order || !(ao.statuses || []).includes(order.status)) return;
+  const when = await in_window(owner, db.now(), fu);
+  if (when > db.now() + 30) { await addJob(owner, "post_order", cust.id, when, job.created_at, job.payload); return; }
+  const items = (db.jl(order.items, []) || []).filter(Boolean).map((i) => i.name || i.product || "").join(", ").slice(0, 200);
+  const c2 = { ...cust, interest: items || cust.interest || "" };
+  try {
+    let text;
+    if (ao.mode === "fixed") text = await render_vars(ao.text, c2, owner);
+    else {
+      const tz = await tz_of(owner);
+      const ctx = `\n## Order that was delivered\nOrder ${order.order_no}: ${items || "products"} — total ${order.total}\nStatus: ${order.status}\n` +
+        `Order date: ${fmt(order.created_at, tz, "%d %b %Y")}`;
+      const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" + ao.prompt +
+        "\nWrite ONLY the message text (no JSON, no quotes), in the customer's language, ONE or at most two short sentences, like a polite human salesperson. " +
+        "Do not greet with a long intro, do not ask for order details. If the customer was unhappy earlier or asked not to be disturbed, output exactly: SKIP";
+      const turns = await build_turns(cust, [], 14);
+      if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(write the after-purchase follow-up now)", media: [] });
+      text = stripQ(await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 }));
+    }
+    if (!text || text.trim().toUpperCase() === "SKIP") return;
+    await send_out(owner, cust, "text", text, null, "followup");
+    await db.log(owner, "info", "followup", `After-purchase follow-up sent to ${cust.name}`, `order ${order.order_no}`);
+  } catch (e) {
+    if ((isAIError(e) || isChannelError(e)) && !isPlanLocked(e)) await err(owner, "After-purchase follow-up failed", e); else if (!(isAIError(e) || isChannelError(e))) throw e;
+  }
+}
+
+// ---------------------------------------------------------------- campaigns (message many customers)
+export const BOUGHT = ["pending", "confirmed", "on_hold", "hold_followup", "processing", "shipped", "delivered", "completed"];
+
+export async function campaign_audience(owner, a) {
+  const where = ["c.owner_id=?", "c.platform IN ('facebook','instagram','whatsapp')", "c.conn_id IS NOT NULL", "COALESCE(c.followup_off,0)=0"];
+  const args = [owner];
+  if (["facebook", "instagram", "whatsapp"].includes(a.platform)) { where.push("c.platform=?"); args.push(a.platform); }
+  const ph = BOUGHT.map(() => "?").join(",");
+  let sub = `(SELECT MAX(o.created_at) FROM orders o WHERE o.customer_id=c.id AND o.status IN (${ph})`;
+  const sargs = [...BOUGHT];
+  const prod = String(a.product || "").trim();
+  if (prod) { sub += " AND o.items LIKE ?"; sargs.push("%" + prod.replace(/%/g, "") + "%"); }
+  sub += ")";
+  const kind = a.kind || "all";
+  if (kind === "buyers") {
+    let lo = a.max_days ? db.now() - Math.trunc(parseFloat(a.max_days || 0) * 86400) : 0;
+    let hi = db.now() - Math.trunc(parseFloat(a.min_days || 0) * 86400);
+    const tz = await tz_of(owner);
+    const ymd = (s) => /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
+    const f = a.from_date && ymd(a.from_date), t = a.to_date && ymd(a.to_date);
+    if (f) lo = localToTs(tz, +f[1], +f[2], +f[3]);
+    if (t) hi = localToTs(tz, +t[1], +t[2], +t[3] + 1) - 1;
+    where.push(`${sub} BETWEEN ? AND ?`); args.push(...sargs, lo, hi);
+  } else if (kind === "leads") { where.push(`${sub} IS NULL`); args.push(...sargs); }
+  return db.q(`SELECT c.* FROM customers c WHERE ${where.join(" AND ")} ORDER BY c.last_msg_at DESC LIMIT 1500`, args);
+}
+
+export async function start_campaign(owner, text, mode, audience, ids = null) {
+  let rows = await campaign_audience(owner, audience);
+  if (ids !== null && ids !== undefined) { const keep = new Set(ids); rows = rows.filter((r) => keep.has(r.id)); }
+  const cid = await db.run("INSERT INTO campaigns(owner_id,text,mode,audience,total,created_at) VALUES(?,?,?,?,?,?)", [owner, text, mode, db.jd(audience), rows.length, db.now()]);
+  if (rows.length) {
+    await addJob(owner, "campaign", null, db.now(), db.now(), db.jd({ campaign_id: cid, ids: rows.map((r) => r.id) }));
+    await scheduler.kick(db.now());
+  } else await db.run("UPDATE campaigns SET status='done' WHERE id=?", [cid]);
+  return [cid, rows.length];
+}
+
+/** One chunk of a campaign (Workers cannot run a long thread): sends to the next few customers, then queues itself again. */
+export async function process_campaign(job) {
+  const owner = job.owner_id;
+  const p = db.jl(job.payload, {}) || {};
+  const cid = p.campaign_id;
+  const camp = cid && (await db.one("SELECT * FROM campaigns WHERE id=?", [cid]));
+  if (!camp) return; // deleted by the owner -> stop sending
+  const CHUNK = parseInt((rtEnv() && rtEnv().CAMPAIGN_CHUNK) || 5, 10);
+  const ids = p.ids || [];
+  const take = ids.slice(0, CHUNK), rest = ids.slice(CHUNK);
+  let sent = camp.sent, failed = camp.failed, skipped = camp.skipped, note = camp.note || "";
+  const rows = take.length ? await db.q(`SELECT * FROM customers WHERE id IN (${take.map(() => "?").join(",")})`, take) : [];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  for (const id of take) {
+    const cust = byId.get(id);
+    if (!cust) { skipped++; continue; }
+    try {
+      if (await wants_quiet(cust.id)) { skipped++; continue; }
+      let msg = await render_vars(camp.text, cust, owner);
+      if (camp.mode === "ai") {
+        try {
+          const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + "\n## Task\nRewrite the owner's message below so it sounds personal for THIS customer (use their name/interest naturally). " +
+            "Keep every fact, price, offer and number exactly the same. Same language as the original. Short. Output ONLY the message text.\n\nOwner's message:\n" + camp.text;
+          const out = stripQ(await gen(owner, system, [{ role: "user", text: "(write the message now)", media: [] }], { kind: "followup", customer_id: cust.id, max_tokens: 350 }));
+          if (out && out.toUpperCase() !== "SKIP") msg = out;
+        } catch { /* keep the plain text */ }
+      }
+      await send_out(owner, cust, "text", msg, null, "followup");
+      sent++;
+    } catch (e) {
+      if (isChannelError(e) && (S(e).includes("24-hour") || S(e).toLowerCase().includes("outside") || S(e).toLowerCase().includes("window"))) skipped++;
+      else { failed++; note = S(e).slice(0, 200); }
+    }
+    await sleep(800);
+  }
+  if (rest.length) {
+    await db.run("UPDATE campaigns SET sent=?,failed=?,skipped=?,note=? WHERE id=?", [sent, failed, skipped, note, cid]);
+    await addJob(owner, "campaign", null, db.now() + 5, db.now(), db.jd({ campaign_id: cid, ids: rest }));
+  } else {
+    await db.run("UPDATE campaigns SET sent=?,failed=?,skipped=?,status='done',note=? WHERE id=?", [sent, failed, skipped, note, cid]);
+    await db.log(owner, "info", "campaign", `Message to customers finished: sent ${sent}, outside 24h/skipped ${skipped}, failed ${failed}`, note);
+  }
+}
+
+// ---------------------------------------------------------------- orders
+export async function create_order(owner, cust, d, source = "manual") {
+  const items = []; let sub = 0.0;
+  for (const it of d.items || []) {
+    const name = String(it.product || it.name || "").trim();
+    const qty = Math.max(Math.trunc(parseFloat(it.qty || 1)), 1);
+    let price = parseFloat(it.price || 0) || 0;
+    if (!price && name) {
+      const p = await db.one("SELECT price FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?)", [owner, name]);
+      price = p ? parseFloat(p.price) : 0;
+    }
+    if (source === "ai" && name) {
+      const pr = await db.one("SELECT price,min_price FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?)", [owner, name]);
+      if (pr) {
+        if (!price) price = parseFloat(pr.price || 0);
+        const floor = parseFloat(pr.min_price || 0);
+        if (floor > 0 && floor < parseFloat(pr.price || 0) && price < floor) price = floor; // AI can never sell below the owner's bargain limit
+      }
+    }
+    items.push({ name, variant: it.variant || "", qty, price });
+    sub += qty * price;
+  }
+  const delivery = parseFloat(d.delivery_charge || 0) || 0;
+  let discount = parseFloat(d.discount || 0) || 0;
+  if (source === "ai" && discount) {
+    // The agreed (bargained) price is already in the item price; a separate discount would cut the price twice.
+    let listed = 0.0;
+    for (const it of items) {
+      const pr = await db.one("SELECT price FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?)", [owner, it.name]);
+      listed += it.qty * parseFloat((pr && pr.price) || it.price);
+    }
+    if (sub < listed - 0.01) discount = 0.0;
+  }
+  const total = (source === "ai" && discount === 0 && d.discount) ? (sub + delivery - discount) : (parseFloat(d.total || 0) || (sub + delivery - discount));
+  const name = d.name || (cust && cust.name) || "";
+  const phone = d.phone || (cust && cust.phone) || "";
+  const address = d.address || (cust && cust.address) || "";
+  const t = db.now();
+  const n = (await db.one("SELECT COUNT(*) n FROM orders WHERE owner_id=?", [owner])).n + 1;
+  const oid = await db.run(`INSERT INTO orders(owner_id,customer_id,order_no,items,subtotal,delivery_charge,discount,total,status,name,phone,address,note,source,payment_status,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [owner, cust ? cust.id : null, `SL${10000 + n}`, db.jd(items), sub, delivery, discount, total, d.status || "pending", name, phone, address, d.note || "", source, d.payment_status || "unpaid", t, t]);
+  if (cust) {
+    await db.run("UPDATE customers SET status='customer', name=COALESCE(NULLIF(?,''),name), phone=COALESCE(NULLIF(?,''),phone), address=COALESCE(NULLIF(?,''),address), updated_at=? WHERE id=?", [name, phone, address, t, cust.id]);
+    await cancelJobs(cust.id, ["idle", "promised"]);
+  }
+  const o = await db.one("SELECT * FROM orders WHERE id=?", [oid]);
+  o.items = items;
+  await notify.alert(owner, "new_order", `New order ${o.order_no}`, `${name} — total ${fmtG(total)} (${source})`);
+  await notify.emit(owner, "order.created", o);
+  return o;
+}
+
+// ---------------------------------------------------------------- comments
+export async function on_comment(conn, platform, c) {
+  const owner = conn.owner_id;
+  try {
+    if (String(c.from_id) === String(conn.external_id)) {
+      await db.log(owner, "info", "comments", "Comment ignored: it was written by the Page itself (you are commenting as the Page). Comment from your personal profile or another account instead.");
+      return;
+    }
+    if (await db.one("SELECT id FROM comments WHERE owner_id=? AND ext_id=?", [owner, c.id])) return;
+    await db.run("UPDATE connections SET last_event_at=? WHERE id=?", [db.now(), conn.id]);
+    const cid = await db.run("INSERT INTO comments(owner_id,platform,conn_id,ext_id,post_id,from_id,from_name,text,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+      [owner, platform, conn.id, c.id, c.post_id ?? null, c.from_id ?? null, c.from_name ?? null, c.text ?? "", db.now()]);
+    await notify.emit(owner, "comment.received", { ...c, platform });
+    await notify.alert(owner, "new_comment", "New comment", `${c.from_name || ""}: ${(c.text || "").slice(0, 120)}`);
+    const cfg = await db.get_setting(owner, "comments");
+    if (!cfg.enabled) { await db.log(owner, "info", "comments", "Comment received but Comment automation is OFF (Bot Control → Comments)"); return; }
+    if (!cfg.platforms[platform]) { await db.log(owner, "info", "comments", `Comment received but ${platform} comments are turned off`); return; }
+    if (!(await security.plan_info(owner)).is_paid) { await db.log(owner, "info", "comments", "Comment received but comment automation needs a paid plan"); return; }
+    const row = await db.one("SELECT * FROM comments WHERE id=?", [cid]);
+    if (await _moderate(owner, conn, row, cfg)) return;
+    const rule = match_rule(cfg, c.post_id);
+    if (rule === null) { await db.log(owner, "info", "comments", "Comment skipped: its post is not in your selected posts"); return; }
+    const fake = { name: c.from_name || "", interest: "" };
+    if (rule.reply.enabled) {
+      try {
+        const r = rule.reply;
+        const txt = r.mode === "fixed" ? await render_vars(r.text, fake, owner) : await _ai_short(owner, r.prompt, c);
+        if (txt) { await channels.comment_reply(conn, c.id, txt); await db.run("UPDATE comments SET reply_text=? WHERE id=?", [txt, cid]); }
+      } catch (e) { await err(owner, "Comment reply failed", e); }
+    }
+    if (rule.dm.enabled) {
+      try {
+        const r = rule.dm;
+        const txt = r.mode === "fixed" ? await render_vars(r.text, fake, owner) : await _ai_short(owner, r.prompt, c);
+        if (txt) { await channels.comment_private_reply(conn, c.id, txt); await db.run("UPDATE comments SET dm_sent=1 WHERE id=?", [cid]); }
+      } catch (e) { await err(owner, "Comment DM failed", e); }
+    }
+  } catch (e) { await err(owner, "Comment processing failed", e); }
+}
+
+export function _pid_key(x) {
+  const parts = String(x || "").trim().split("_");
+  return parts[parts.length - 1];
+}
+
+export function match_rule(cfg, post_id) {
+  const key = _pid_key(post_id);
+  for (const r of cfg.rules || []) {
+    if (key && new Set((r.posts || []).map(_pid_key)).has(key)) return r;
+  }
+  if ((cfg.scope ?? "all") === "all") return cfg;
+  return null;
+}
+
+export async function _ai_short(owner, prompt, c) {
+  const b = await db.get_setting(owner, "business");
+  const system = `You manage social media for ${b.shop}.\n${prompt}\n\nBusiness info: ${b.about}\nProducts:\n${(await product_block(owner)).slice(0, 3000)}\n` +
+    "Write ONLY the message text, in the commenter's language, max 2 sentences.";
+  return stripQ(await gen(owner, system, [{ role: "user", text: `${c.from_name || ""} commented: ${c.text || ""}`, media: [] }], { kind: "comment", max_tokens: 250 }));
+}
+
+export async function _moderate(owner, conn, row, cfg) {
+  const m = cfg.moderation;
+  if (!m.enabled) return false;
+  const text = (row.text || "").toLowerCase();
+  let reason = "";
+  for (const w of m.words) { if (w && w.trim().toLowerCase() && text.includes(w.trim().toLowerCase())) { reason = `blocked word: ${w}`; break; } }
+  if (!reason && m.ai) {
+    try {
+      const out = await gen(owner, 'Classify a social media comment. Reply JSON only: {"bad":true|false,"reason":"short"}. ' +
+        "bad=true for spam, scams, abuse, hate, profanity, links to unrelated sites, or competitor ads.",
+        [{ role: "user", text: row.text, media: [] }], { kind: "moderation", json_mode: true, max_tokens: 80 });
+      const j = ai.extract_json(out) || {};
+      if (j.bad) reason = "AI: " + String(j.reason ?? "bad comment");
+    } catch (e) {
+      if (isAIError(e)) await db.log(owner, "warn", "ai", "AI moderation skipped", S(e)); else throw e;
+    }
+  }
+  if (!reason) return false;
+  try {
+    let status;
+    if (m.action === "delete") { await channels.comment_delete(conn, row.ext_id); status = "deleted"; }
+    else { await channels.comment_hide(conn, row.ext_id); status = "hidden"; }
+    await db.run("UPDATE comments SET status=?, action=?, bad_reason=? WHERE id=?", [status, m.action, reason, row.id]);
+  } catch (e) {
+    if (!isChannelError(e)) throw e;
+    await db.run("UPDATE comments SET bad_reason=? WHERE id=?", [reason + " (action failed)", row.id]);
+    await err(owner, "Could not moderate comment", e);
+  }
+  return true;
+}

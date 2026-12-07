@@ -1,0 +1,210 @@
+{
+ "DEFAULTS": {
+  "bot": {
+   "enabled": true,
+   "platforms": {
+    "facebook": true,
+    "instagram": true,
+    "whatsapp": true
+   },
+   "types": {
+    "text": true,
+    "image": true,
+    "audio": true,
+    "video": true
+   },
+   "delays": {
+    "text": 6,
+    "image": 10,
+    "audio": 12,
+    "video": 15
+   },
+   "greeting": {
+    "enabled": true,
+    "text": "আসসালামু আলাইকুম! 👋 {shop}-এ স্বাগতম। কীভাবে সাহায্য করতে পারি?"
+   },
+   "handover_minutes": 0,
+   "timezone": "Asia/Dhaka",
+   "history_limit": 24,
+   "effects": {
+    "seen": true,
+    "typing": true,
+    "human_pace": true,
+    "typing_max": 6
+   }
+  },
+  "media": {
+   "image": "auto",
+   "audio": "auto",
+   "video": "auto"
+  },
+  "comments": {
+   "enabled": false,
+   "platforms": {
+    "facebook": true,
+    "instagram": true
+   },
+   "reply": {
+    "enabled": true,
+    "mode": "ai",
+    "prompt": "Reply briefly and warmly to the customer's comment. Invite them to check their inbox for details.",
+    "text": "ধন্যবাদ! ইনবক্সে বিস্তারিত পাঠিয়েছি 💛"
+   },
+   "dm": {
+    "enabled": true,
+    "mode": "ai",
+    "prompt": "Write a friendly first DM to a person who commented on our post. Ask what they want to know.",
+    "text": "হ্যালো {name}! আপনার কমেন্টের জন্য ধন্যবাদ। কোন প্রোডাক্টটি জানতে চান?"
+   },
+   "moderation": {
+    "enabled": true,
+    "ai": false,
+    "action": "hide",
+    "words": []
+   },
+   "scope": "all",
+   "rules": []
+  },
+  "followup": {
+   "enabled": false,
+   "idle": {
+    "enabled": true,
+    "mode": "ai",
+    "delay_minutes": 120,
+    "max_count": 2,
+    "gap_minutes": 1440,
+    "text": "হ্যালো {first_name}! আপনি কি {product} সম্পর্কে আরও কিছু জানতে চান? 😊",
+    "prompt": "The customer went silent. Write a short, polite nudge that restarts the conversation."
+   },
+   "promised": {
+    "enabled": true,
+    "mode": "ai",
+    "text": "হ্যালো {first_name}! আপনি বলেছিলেন এই সময়ে জানাবেন — অর্ডারটি কনফার্ম করবেন কি? 😊",
+    "prompt": "The customer promised to reply at this time. Follow up kindly."
+   },
+   "window": {
+    "enabled": true,
+    "start": 9,
+    "end": 21
+   },
+   "revive": {
+    "enabled": true,
+    "judge": true,
+    "mode": "ai",
+    "delay_minutes": 180,
+    "gap_minutes": 720,
+    "max_count": 2,
+    "max_total": 6,
+    "text": "হ্যালো {first_name}! {product} নিয়ে আর কিছু জানার আছে? আমি সাহায্য করতে পারি 😊",
+    "prompt": "The customer replied to our earlier follow-up and was showing interest, then went quiet again. Write a short, warm nudge that continues exactly where the chat stopped."
+   },
+   "after_order": {
+    "enabled": false,
+    "mode": "ai",
+    "days": 3,
+    "statuses": [
+     "delivered",
+     "completed"
+    ],
+    "text": "হ্যালো {first_name}! আপনি {product} নিয়েছিলেন — কেমন লাগল? কোনো সমস্যা হলে জানাবেন 😊",
+    "prompt": "The customer received their order a few days ago. Ask warmly how the product is, whether they liked it, and gently mention they can order again."
+   }
+  },
+  "alerts": {
+   "telegram": {
+    "enabled": false,
+    "token": "",
+    "chat_id": ""
+   },
+   "email": {
+    "enabled": false,
+    "to": ""
+   },
+   "events": {
+    "ai_confused": true,
+    "new_order": true,
+    "new_lead": false,
+    "new_comment": false,
+    "error": true,
+    "payment": true,
+    "token_expired": true
+   }
+  },
+  "push": {
+   "events": {
+    "message": true,
+    "new_order": true,
+    "new_comment": true,
+    "ai_confused": true,
+    "new_lead": false,
+    "payment": true,
+    "error": false
+   }
+  },
+  "business": {
+   "shop": "My Shop",
+   "prompt": "",
+   "about": "",
+   "delivery": "",
+   "returns": "",
+   "contact": "",
+   "extra": ""
+  }
+ },
+ "DEFAULT_PLANS": [
+  {
+   "id": 1,
+   "name": "Free",
+   "tagline": "Unified inbox for every channel",
+   "price": 0,
+   "is_free": 1,
+   "sort": 1,
+   "max_accounts": 3,
+   "highlight": 0,
+   "features": [
+    "Connect Facebook, Instagram & WhatsApp",
+    "One unified inbox",
+    "Leads, customers & orders",
+    "Manual replies with text, image, voice & video",
+    "AI automation (locked)"
+   ]
+  },
+  {
+   "id": 2,
+   "name": "Pro",
+   "tagline": "AI that sells while you sleep",
+   "price": 499,
+   "is_free": 0,
+   "sort": 2,
+   "max_accounts": 10,
+   "highlight": 1,
+   "features": [
+    "Everything in Free",
+    "AI auto-reply for text, image, voice & video",
+    "Conversation memory",
+    "Comment automation & private replies",
+    "Smart follow-ups",
+    "Own API key or platform key",
+    "Telegram & email alerts",
+    "Webhooks & CRM sync"
+   ]
+  },
+  {
+   "id": 3,
+   "name": "Business",
+   "tagline": "For agencies & high-volume stores",
+   "price": 1299,
+   "is_free": 0,
+   "sort": 3,
+   "max_accounts": 50,
+   "highlight": 0,
+   "features": [
+    "Everything in Pro",
+    "Up to 50 connected accounts",
+    "Team moderators with permissions",
+    "Priority support",
+    "Advanced analytics"
+   ]
+  }
+ ]
+}
