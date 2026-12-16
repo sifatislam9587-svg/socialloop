@@ -381,7 +381,7 @@ export const STYLE_RULES = `
 - Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
 - Think like a professional salesman: read the customer's mood and intent (curious, comparing, hesitant, in a hurry, ready to buy, annoyed) and answer for THAT mood. Vary how you open each message; never start two replies the same way. Understand the whole message (and any photo/voice) first, then take the natural next step toward the sale (suggest, clarify, or ask for the order details).
-- General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, exactly the product/category name). Do NOT send cards for this. Then ask which one they want to know about.
+- General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, EXACTLY the product name as in the product list, so a tap is recognised). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - PHOTO request ("pic dao", "ছবি দেখান", "photo"): put the product id in "send_product_images" and keep "reply" to one short line; leave "show_products" EMPTY (plain pictures are sent, no cards, no buttons).
@@ -567,6 +567,15 @@ async function _generate_reply(owner, cust, pend, bot) {
   let sp = data.show_products;
   if (sp === "all" || sp === true) sp = ["all"];
   data.show_products = Array.isArray(sp) ? sp.slice(0, 20) : [];
+  // The customer tapped / typed exactly one product's name: they want to know about it -> its card always goes with the answer
+  try {
+    const last = [...pend].reverse().find((m) => m.text);
+    const typed = String((last && last.text) || "").trim().replace(/[?।.!\s]+$/u, "").toLowerCase();
+    if (typed && !data.show_products.length && !(data.send_product_images || []).length && !truthy(data.order)) {
+      const hit = (await db.q("SELECT id,name FROM products WHERE owner_id=? AND active=1", [owner])).find((x) => String(x.name).trim().toLowerCase() === typed);
+      if (hit) { data.show_products = [hit.id]; data.quick_replies = []; }
+    }
+  } catch { /* optional */ }
   // user could have answered while we were thinking -> stay silent
   if (!(await pending_inbound(cust.id)).length) return null;
   return data;
@@ -613,7 +622,7 @@ async function _deliver_reply(owner, cust, data) {
     await db.log(owner, "warn", "ai", "Skipped a repeated reply", reply.slice(0, 120));
     reply = "";
   }
-  const cards = await product_cards(owner, data.show_products || []);
+  const cards = await product_cards(owner, data.show_products || [], cust);
   if (reply) {
     const qrs = cards.length ? [] : (data.quick_replies || []);
     try { await send_out(owner, cust, "text", reply, null, "ai", null, qrs.length ? { quick_replies: qrs } : null); }
@@ -1110,7 +1119,7 @@ export async function create_order(owner, cust, d, source = "manual") {
 // ---------------------------------------------------------------- product cards + order card
 const _bn = (n) => String(n).replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[d]);
 /** Product cards (photo, name, price, buy/details buttons) for the products the AI chose; "all" = newest active ones. */
-export async function product_cards(owner, ids) {
+export async function product_cards(owner, ids, cust = null) {
   if (!ids || !ids.length) return [];
   let rows;
   if (ids.includes("all")) rows = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 10", [owner]);
@@ -1124,10 +1133,19 @@ export async function product_cards(owner, ids) {
     const imgs = db.jl(p.images, []) || [];
     const price = p.price ? `দাম ৳${fmtG(p.price)}` : "";
     const code = p.sku || p.id;
-    const url = await orders_public.product_link(p.id);
+    const url = await orders_public.product_link(p.id, cust ? cust.id : 0);
     return { id: p.id, title: p.name, subtitle: [price, code ? `কোড ${code}` : ""].filter(Boolean).join(" · "), image: imgs[0] || null,
       url: url || undefined, buttons: [{ title: "এটি নিতে চাই", payload: `BUY:${p.id}` }, url ? { title: "বিস্তারিত", url } : { title: "বিস্তারিত", payload: `INFO:${p.id}` }] };
   }));
+}
+
+/** Order placed on the product web page: confirmation template, then the link + invoice picture. */
+export async function web_order_confirm(owner, cust, o) {
+  const items = (o.items || []).map((i) => `${i.name}${Number(i.qty) > 1 ? " × " + i.qty : ""}`).join(", ");
+  const dc = Number(o.delivery_charge) || 0;
+  const text = `✅ আপনার অর্ডারটি কনফার্ম হয়েছে!\n\n📦 ${items}\n💰 মোট: ৳${fmtG(o.total)}${dc ? " (ডেলিভারি চার্জ সহ)" : " + ডেলিভারি চার্জ"}\n👤 ${o.name}\n📞 ${o.phone}\n📍 ${o.address}\n\nশীঘ্রই আপনার কাছে পৌঁছে দেওয়া হবে। ধন্যবাদ!`;
+  await send_out(owner, cust, "text", text, null, "ai");
+  await send_order_card(owner, cust, o);
 }
 
 /** After an order: confirmation link + a neat order card (photo, items, total, "track order" button). */
@@ -1148,8 +1166,8 @@ export async function send_order_card(owner, cust, o) {
     image, url: link || undefined, buttons: link ? [{ title: "অর্ডারের অবস্থা", url: link }] : [] };
   if (!link) return;
   try { // a real PNG of the invoice (screenshot of our order page); if the platform cannot fetch it, fall back to the card below
-    const iu = await orders_public.invoice_image_url(o);
-    if (iu) { await send_out(owner, cust, "imgurl", `[Invoice] ${o.order_no}`, iu, "ai"); return; }
+    const rel = await orders_public.invoice_png(o);
+    await send_out(owner, cust, "image", "", rel, "ai"); return;
   } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture failed, sending the card instead", S(e).slice(0, 200)); }
   try { await send_out(owner, cust, "carousel", `[Order card] ${o.order_no} — ৳${fmtG(o.total)}`, null, "ai", null, { cards: [card] }); }
   catch (e) { await db.log(owner, "warn", "engine", "Could not send the order card", S(e)); }

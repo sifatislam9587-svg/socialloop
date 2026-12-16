@@ -15,6 +15,8 @@ globalThis.fetch = async (url, o = {}) => {
   url = String(url); calls.push([url, o]);
   if (url.includes("cdn.fb/voice")) return new Response(audio, { headers: { "content-type": "audio/mp4" } });
   if (url.includes("generateContent")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AIOUT) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
+  if (url.includes("api.microlink.io")) return new Response(JSON.stringify({ data: { screenshot: { url: "https://cdn.ml/shot.png" } } }), { status: 200 });
+  if (url.includes("cdn.ml/shot.png")) return new Response(new Uint8Array(5000).fill(7), { headers: { "content-type": "image/png" } });
   if (url.includes("graph.facebook.com")) return new Response(JSON.stringify({ message_id: "mid.out1", first_name: "Rahim", last_name: "K" }), { status: 200 });
   return new Response("{}", { status: 200 });
 };
@@ -65,7 +67,7 @@ b = fbBodies(); const linkMsg = b.find((x) => x.message && x.message.text && /\/
 assert(linkMsg, "no order link " + JSON.stringify(b.map((x) => x.message)));
 const link = linkMsg.message.text.match(/https?:\/\/\S+/)[0]; console.log("link:", link);
 const im = b.find((x) => x.message && x.message.attachment && x.message.attachment.type === "image");
-assert(im && /microlink/.test(im.message.attachment.payload.url) && !im.message.quick_replies, "invoice image missing " + JSON.stringify(b.map((x) => x.message)));
+assert(im && /\/media\/m\/\d+\/invoice-\d+\.png/.test(im.message.attachment.payload.url), "invoice image missing " + JSON.stringify(b.map((x) => x.message)));
 console.log("invoice image ok");
 // photo request -> plain image, no template
 calls.length = 0; AIOUT = { reply: "এই নিন", send_product_images: [1] };
@@ -77,4 +79,24 @@ const pg = await worker.fetch(new Request(link), env, ctx); const html = await p
 assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "order page " + pg.status);
 const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");
 console.log("order page ok, bad ref", bad.status);
+// 5) exact product name typed (tapped quick reply) -> card is forced
+calls.length = 0; AIOUT = { reply: "জি, মধু খাঁটি।" };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6", type: "text", text: "Honey" }));
+b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "forced card missing");
+console.log("forced card ok");
+// 6) Buy Now form on the product page
+const cu = await db.one("SELECT id FROM customers LIMIT 1");
+const pl = await (await import("../src/orders_public.js")).product_link(1, cu.id);
+const pgp = await worker.fetch(new Request(pl), env, ctx); const pgh = await pgp.text();
+assert(pgp.status === 200 && /Buy Now/.test(pgh) && /Ask in chat/.test(pgh) && /m\.me\/PAGE1/.test(pgh), "product page parts");
+calls.length = 0;
+const ref = pl.split("/p/")[1];
+const bad2 = await worker.fetch(new Request("https://t.example/api/public/order", { method: "POST", body: JSON.stringify({ ref, qty: 2, name: "A", phone: "12", address: "x" }), headers: { "content-type": "application/json" } }), env, ctx);
+assert(bad2.status === 400, "validation");
+const ok = await worker.fetch(new Request("https://t.example/api/public/order", { method: "POST", body: JSON.stringify({ ref, qty: 2, zone: "outside", name: "Karim", phone: "01712345678", address: "House 5, Bogura Sadar" }), headers: { "content-type": "application/json" } }), env, ctx);
+const oj = await ok.json(); await idle();
+assert(ok.status === 200 && /\/o\//.test(oj.url), "web order " + JSON.stringify(oj));
+b = fbBodies(); assert(b.some((x) => x.message && /✅/.test(x.message.text || "")), "web confirmation text");
+assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.type === "image"), "web invoice image");
+console.log("web order ok ->", oj.url);
 process.exit(0);
