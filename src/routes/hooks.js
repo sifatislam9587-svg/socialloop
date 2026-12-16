@@ -70,7 +70,15 @@ post("/webhook/meta", async (c) => {
     await db.log(0, "error", "webhook", "Meta message rejected: App Secret in Admin → Settings does not match the Meta app that sent it. Paste the App Secret of your current Meta app.");
     return c.text_("bad signature", 403);
   }
-  background(_dispatch(body));
+  background((async () => { // learn our own public address once, so photos / order links work without manual setup
+    try {
+      if (!(await channels.public_base()) && c.url.protocol === "https:") {
+        const pf = (await db.get_setting(0, "platform", {})) || {};
+        pf.public_url = c.url.origin; await db.set_setting(0, "platform", pf);
+      }
+    } catch { /* optional */ }
+    await _dispatch(body);
+  })());
   return c.text_("ok", 200);
 });
 
