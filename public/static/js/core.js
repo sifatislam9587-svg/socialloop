@@ -65,6 +65,7 @@
     file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>',
     dollar: '<path d="M12 1v22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
     trendup: '<path d="m22 7-8.5 8.5-5-5L2 17"/><path d="M16 7h6v6"/>',
+    arrowright: '<path d="M5 12h14M13 5l7 7-7 7"/>', arrowleft: '<path d="M19 12H5M11 5l-7 7 7 7"/>',
     arrowup: '<path d="M12 19V5M5 12l7-7 7 7"/>', arrowdown: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
     cart: '<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/>',
     star: '<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.3-6.2 3.3L7 14.2l-5-4.9 6.9-1z"/>',
@@ -98,14 +99,14 @@
   SL.i = (n, size) => `<svg class="i" viewBox="0 0 24 24"${size ? ` style="font-size:${size}px"` : ''}>${P[n] || P.info}</svg>`;
 
   /* ------------------------------------------------------------ brand + platform logos */
-  SL.brand = (size = 34) => `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 300 300" fill="none"><defs><linearGradient id="slg" x1="285" y1="20" x2="40" y2="285" gradientUnits="userSpaceOnUse"><stop stop-color="#ffb21e"/><stop offset=".5" stop-color="#ff7a00"/><stop offset="1" stop-color="#ff3a0a"/></linearGradient></defs><g fill="url(#slg)"><path d="M127 13H42a27 27 0 0 0-27 27v88a27 27 0 0 0 27 27h85z"/><path d="M127 19V13h122a49 49 0 0 1 49 49 49 49 0 0 1-49 49h-5C190 111 137 84 127 19z"/><g transform="rotate(180 156 156)"><path d="M127 13H42a27 27 0 0 0-27 27v88a27 27 0 0 0 27 27h85z"/><path d="M127 19V13h122a49 49 0 0 1 49 49 49 49 0 0 1-49 49h-5C190 111 137 84 127 19z"/></g></g></svg>`;
+  SL.brand = (size = 34) => `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 300 300" fill="none"><defs><linearGradient id="slg" x1="285" y1="20" x2="40" y2="285" gradientUnits="userSpaceOnUse"><stop stop-color="#60a5fa"/><stop offset=".5" stop-color="#4f6ef7"/><stop offset="1" stop-color="#ff3a0a"/></linearGradient></defs><g fill="url(#slg)"><path d="M127 13H42a27 27 0 0 0-27 27v88a27 27 0 0 0 27 27h85z"/><path d="M127 19V13h122a49 49 0 0 1 49 49 49 49 0 0 1-49 49h-5C190 111 137 84 127 19z"/><g transform="rotate(180 156 156)"><path d="M127 13H42a27 27 0 0 0-27 27v88a27 27 0 0 0 27 27h85z"/><path d="M127 19V13h122a49 49 0 0 1 49 49 49 49 0 0 1-49 49h-5C190 111 137 84 127 19z"/></g></g></svg>`;
   const LOGOS = {
     facebook: '<circle cx="12" cy="12" r="12" fill="#1877F2"/><path fill="#fff" d="M16.7 15.5l.5-3.5h-3.3V9.8c0-1 .5-1.9 2-1.9h1.5V4.9s-1.4-.2-2.7-.2c-2.7 0-4.5 1.7-4.5 4.7V12H7.1v3.5h3.1V24c.6.1 1.3.2 1.9.2s1.3-.1 1.9-.2v-8.5z"/>',
     instagram: '<rect width="24" height="24" rx="6.5" fill="url(#sl-ig)"/><rect x="5.6" y="5.6" width="12.8" height="12.8" rx="4" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="12" cy="12" r="3.1" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="16.1" cy="7.9" r="1" fill="#fff"/>',
     whatsapp: '<circle cx="12" cy="12" r="12" fill="#25D366"/><path d="M12 4.9a7 7 0 0 0-6 10.6L5 19.2l3.8-1A7 7 0 1 0 12 4.9z" stroke="#fff" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path fill="#fff" d="M9.5 8.9c.2-.4.4-.4.6-.4h.4c.1 0 .3 0 .4.3l.6 1.4c0 .1 0 .3-.1.4l-.4.5c-.1.1-.1.2 0 .4.4.7 1 1.3 1.8 1.7.2.1.3.1.4 0l.5-.6c.1-.1.3-.2.4-.1l1.4.7c.2.1.3.2.3.3 0 .5-.3 1-.7 1.3-.5.3-1 .4-1.7.2-2.2-.6-3.8-2.4-4.5-4.1-.2-.6-.2-1.2.1-1.7z"/>',
     messenger: '<circle cx="12" cy="12" r="12" fill="url(#sl-ms)"/><path fill="#fff" d="M12 5.2c-3.8 0-6.7 2.8-6.7 6.4 0 1.9.8 3.5 2.1 4.7v2.4l2.3-1.3c.7.2 1.5.3 2.3.3 3.8 0 6.7-2.8 6.7-6.4S15.800 5.200 12 5.200zm.7 8.600-1.700-1.800-3.300 1.800 3.600-3.800 1.700 1.800 3.300-1.800z"/>',
-    website: '<circle cx="12" cy="12" r="12" fill="#111114"/><g stroke="#ffb21e" stroke-width="1.5" fill="none" stroke-linecap="round"><circle cx="12" cy="12" r="6.2"/><path d="M5.8 12h12.4M12 5.8c2 1.8 2.8 4 2.8 6.2s-.8 4.400-2.800 6.200c-2-1.800-2.800-4-2.800-6.200s.8-4.400 2.800-6.200z"/></g>',
-    manual: '<circle cx="12" cy="12" r="12" fill="#ffe9d3"/><g stroke="#ff7a00" stroke-width="1.7" fill="none" stroke-linecap="round"><circle cx="12" cy="9.5" r="3"/><path d="M6.500 18c.6-3 2.900-4.500 5.500-4.500s4.900 1.500 5.500 4.500"/></g>',
+    website: '<circle cx="12" cy="12" r="12" fill="#111114"/><g stroke="#60a5fa" stroke-width="1.5" fill="none" stroke-linecap="round"><circle cx="12" cy="12" r="6.2"/><path d="M5.8 12h12.4M12 5.8c2 1.8 2.8 4 2.8 6.2s-.8 4.400-2.800 6.200c-2-1.800-2.800-4-2.800-6.200s.8-4.400 2.800-6.200z"/></g>',
+    manual: '<circle cx="12" cy="12" r="12" fill="#e3e9ff"/><g stroke="#4f6ef7" stroke-width="1.7" fill="none" stroke-linecap="round"><circle cx="12" cy="9.5" r="3"/><path d="M6.500 18c.6-3 2.900-4.500 5.500-4.500s4.900 1.500 5.500 4.500"/></g>',
   };
   SL.logo = (n, size = 22) => `<svg class="platlogo" width="${size}" height="${size}" viewBox="0 0 24 24">${LOGOS[n] || LOGOS.manual}</svg>`;
   SL.platName = (p) => ({ facebook: 'Facebook', instagram: 'Instagram', whatsapp: 'WhatsApp', website: 'Website', manual: 'Manual', csv: 'CSV import' }[p] || p);
@@ -183,7 +184,7 @@
   SL.toast = (msg, type = 'success', o = {}) => {
     let box = $('#toasts'); if (!box) { box = SL.h('<div class="toasts" id="toasts"></div>'); document.body.appendChild(box); }
     const ic = { success: 'check', error: 'x', info: 'bell', warn: 'alert' }[type] || 'check';
-    const t = SL.h(`<div class="toast ${type}"><span class="ti">${SL.i(ic)}</span><span>${esc(msg)}</span>${o.action ? `<a href="${o.href || '#'}" class="bold" style="color:#ffb21e;margin-left:6px">${esc(o.action)}</a>` : ''}</div>`);
+    const t = SL.h(`<div class="toast ${type}"><span class="ti">${SL.i(ic)}</span><span>${esc(msg)}</span>${o.action ? `<a href="${o.href || '#'}" class="bold" style="color:#60a5fa;margin-left:6px">${esc(o.action)}</a>` : ''}</div>`);
     box.appendChild(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, o.ms || 3800);
   };
   SL.modal = (o) => {
@@ -301,7 +302,7 @@
       <div class="mainwrap"><div class="topbar"><button class="burger" id="burger">${SL.i('menu')}</button>
       <div class="gsearch" id="gs">${SL.i('search')}<input id="gsq" placeholder="${esc(cfg.searchPh || 'Search…')}" autocomplete="off"></div><span class="grow"></span>
       <div class="daterange hidden" id="drwrap"><button class="tb-btn" id="drbtn">${SL.i('calendar')}<span id="rangeLbl" class="lbl">${esc(SL.rangeLabel())}</span>${SL.i('chevd')}</button></div>
-      <div style="position:relative"><button class="tb-btn sq" id="bellbtn">${SL.i('bell')}<span class="dot hidden" id="belldot"></span></button></div>
+      <button class="tb-btn sq" id="themebtn" title="Light / Dark"></button><div style="position:relative"><button class="tb-btn sq" id="bellbtn">${SL.i('bell')}<span class="dot hidden" id="belldot"></span></button></div>
       <div class="profile" id="prof"><span class="avatar" style="width:40px;height:40px">${esc(SL.initials(SL.user.name))}${SL.user.avatar ? `<img src="${esc(SL.user.avatar)}" alt="">` : ''}</span><div><b>${esc(SL.user.name)}</b><small>${SL.user.role === 'admin' ? 'Super Admin' : SL.user.role === 'moderator' ? 'Moderator' : 'Owner'}</small></div>${SL.i('chevd')}</div></div>
       <main class="panel" id="panel"></main></div></div><div class="toasts" id="toasts"></div>`;
     injectDefs();

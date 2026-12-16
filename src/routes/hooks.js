@@ -18,6 +18,8 @@ async function _secrets() {
   const out = [];
   const [, plat] = await channels.meta_app();
   if (plat) out.push(plat);
+  const [, igs] = await channels.ig_app();
+  if (igs) out.push(igs);
   for (const r of await db.q("SELECT extra FROM connections WHERE extra LIKE '%app_secret_enc%'")) {
     const s = await security.dec((db.jl(r.extra, {}) || {}).app_secret_enc || "");
     if (s) out.push(s);

@@ -228,7 +228,10 @@ get("/api/connections", async (c) => {
   const pi = await security.plan_info(owner), base = await base_of(c);
   const [app_id, app_secret] = await channels.meta_app();
   const rows = (await db.q("SELECT * FROM connections WHERE owner_id=? ORDER BY id", [owner])).map(_conn_out);
-  return { items: rows, meta_ready: !!(app_id && app_secret), webhook_url: base + "/webhook/meta", verify_token: p.meta_verify_token ?? null,
+  const [ig_id, ig_secret] = await channels.ig_app();
+  const waid = await channels.wa_config_id();
+  return { items: rows, meta_ready: !!(app_id && app_secret), ig_ready: !!(ig_id && ig_secret), wa_ready: !!(app_id && app_secret && waid), wa_config_id: waid,
+    app_id, graph_ver: channels.GRAPH_VER, webhook_url: base + "/webhook/meta", verify_token: p.meta_verify_token ?? null,
     site_hook: `${base}/hook/order/${await _site_token(owner)}`, max_accounts: pi.plan.max_accounts, base, pending: truthy(await db.get_setting(owner, "meta_pending")) };
 }, { auth: "connect" });
 
@@ -286,7 +289,8 @@ post("/api/connections/<int:cid>/test", async (c) => {
   const r = await db.one("SELECT * FROM connections WHERE id=? AND owner_id=?", [cid, owner]);
   if (!r) return c.err("Not found", 404);
   try {
-    await _verify(r.platform, r.external_id, await channels.conn_token(r));
+    if (channels.is_ig_login(r)) await channels.graph("GET", `${channels.ig_graph()}/me`, await channels.conn_token(r), { fields: "user_id,username" });
+    else await _verify(r.platform, r.external_id, await channels.conn_token(r));
     await db.run("UPDATE connections SET status='active', last_error=NULL WHERE id=?", [cid]);
     return { ok: true };
   } catch (e) {
@@ -309,7 +313,7 @@ get("/connect/meta/start", async (c) => {
   const state = security.token(16);
   const t = c.args.get("target");
   c.setCookie(MS, await security.sign_session({ state, target: ["facebook", "instagram", "whatsapp"].includes(t) ? t : "all", exp: db.now() + 1800 }), { maxAge: 1800 });
-  const q = new URLSearchParams({ client_id: app_id, redirect_uri: await _redirect_uri(c), state, scope: channels.META_SCOPES, response_type: "code" });
+  const q = new URLSearchParams({ client_id: app_id, redirect_uri: await _redirect_uri(c), state, scope: channels.meta_scopes(["facebook", "instagram", "whatsapp"].includes(t) ? t : ""), response_type: "code" });
   return c.redirect(`https://www.facebook.com/${channels.GRAPH_VER}/dialog/oauth?${q}`);
 });
 
@@ -324,8 +328,11 @@ get("/connect/meta/callback", async (c) => {
   let pages, wa = [], tok;
   try {
     let t = await channels.graph("GET", "oauth/access_token", null, { client_id: app_id, client_secret: secret, redirect_uri: await _redirect_uri(c), code: c.args.get("code") });
-    t = await channels.graph("GET", "oauth/access_token", null, { grant_type: "fb_exchange_token", client_id: app_id, client_secret: secret, fb_exchange_token: t.access_token });
     tok = t.access_token;
+    try { // long-lived token; if Meta refuses, keep the normal one
+      const t2 = await channels.graph("GET", "oauth/access_token", null, { grant_type: "fb_exchange_token", client_id: app_id, client_secret: secret, fb_exchange_token: tok });
+      tok = t2.access_token || tok;
+    } catch (e2) { if (!(e2 instanceof channels.ChannelError)) throw e2; await db.log(owner, "warn", "connect", "Could not extend Facebook token (continuing)", e2.message); }
     if (!tok) throw new channels.ChannelError("no token");
     pages = ((await channels.graph("GET", "me/accounts", tok, { fields: "id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}", limit: 100 })).data) || [];
     try {
@@ -336,12 +343,106 @@ get("/connect/meta/callback", async (c) => {
   } catch (e) {
     if (!(e instanceof channels.ChannelError)) throw e;
     await db.log(owner, "error", "connect", "Facebook login failed", e.message);
-    return c.redirect("/app#/connect?error=Facebook+login+failed");
+    return c.redirect("/app#/connect?error=" + encodeURIComponent("Meta login failed: " + String(e.message).slice(0, 220) +
+      (/client secret/i.test(e.message) ? " — the App secret saved in Admin → Settings does not match this Meta app. Copy it again from Meta → App settings → Basic and Save." : "")));
   }
   const target = st.target || "all";
   await db.set_setting(owner, "meta_pending", { blob: await security.enc(JSON.stringify({ pages, wa, user_token: tok })), at: db.now(), target });
   return c.redirect("/app#/connect?pick=1&target=" + target);
 });
+
+// ---------------------------------------------------------------- Instagram Login (one-click, no Facebook Page needed)
+const _ig_redirect_uri = async (c) => (await base_of(c)) + "/connect/instagram/callback";
+const IGS = "sl_ig";
+
+get("/connect/instagram/start", async (c) => {
+  const u = c.user;
+  if (!u || !security.has_perm(u, "connect")) return c.redirect("/login");
+  const [ig_id, ig_secret] = await channels.ig_app();
+  if (!(ig_id && ig_secret)) return c.redirect("/app#/connect?error=" + encodeURIComponent("Instagram login is not set up yet (admin must add the Instagram App ID & secret)."));
+  const state = security.token(16);
+  c.setCookie(IGS, await security.sign_session({ state, exp: db.now() + 1800 }), { maxAge: 1800 });
+  const q = new URLSearchParams({ client_id: ig_id, redirect_uri: await _ig_redirect_uri(c), response_type: "code", scope: channels.IG_SCOPES, state, enable_fb_login: "0", force_authentication: "1" });
+  return c.redirect("https://www.instagram.com/oauth/authorize?" + q);
+});
+
+get("/connect/instagram/callback", async (c) => {
+  const u = c.user;
+  if (!u) return c.redirect("/login");
+  const owner = c.owner;
+  const st = await security.read_session(c.cookie(IGS));
+  c.setCookie(IGS, "", { maxAge: -1 });
+  const code = (c.args.get("code") || "").split("#")[0];
+  if (c.args.get("error") || !st || c.args.get("state") !== st.state || !code)
+    return c.redirect("/app#/connect?error=" + encodeURIComponent("Instagram connection was cancelled" + (c.args.get("error_description") ? ": " + c.args.get("error_description") : "")));
+  let name, ok;
+  try {
+    let [tok, uid] = await channels.ig_exchange_code(code, await _ig_redirect_uri(c));
+    const me = await channels.graph("GET", `${channels.ig_graph()}/me`, tok, { fields: "user_id,username,name,profile_picture_url,account_type" });
+    uid = String(me.user_id || uid || me.id);
+    name = me.username || me.name || uid;
+    await save_connection(owner, "instagram", uid, name, me.profile_picture_url ?? null, tok, "oneclick", { ig_login: true, token_at: db.now() });
+    ok = await channels.ig_subscribe(tok);
+  } catch (e) {
+    if (e instanceof UserError) return c.redirect("/app#/connect?error=" + encodeURIComponent(e.message));
+    if (!(e instanceof channels.ChannelError)) throw e;
+    await db.log(owner, "error", "connect", "Instagram login failed", e.message);
+    return c.redirect("/app#/connect?error=" + encodeURIComponent("Instagram login failed: " + String(e.message).slice(0, 220)));
+  }
+  await db.log(owner, "info", "connect", `Connected Instagram (login): ${name}` + (ok ? "" : " — could not subscribe to webhooks automatically"));
+  return c.redirect("/app#/connect?ok=" + encodeURIComponent(`Instagram @${name} connected` + (ok ? "" : " (subscribe webhooks in the Meta app: Instagram → API setup)")));
+});
+
+// ---------------------------------------------------------------- WhatsApp Embedded Signup
+post("/api/connect/whatsapp/embedded", async (c) => {
+  const owner = c.owner, d = await c.body();
+  const [app_id, secret] = await channels.meta_app();
+  const code = String(d.code || "").trim();
+  let pid = String(d.phone_number_id || "").trim(), waba = String(d.waba_id || "").trim();
+  if (!(app_id && secret)) return c.err("Meta app is not configured by the admin");
+  if (!code) return c.err("Meta did not return a login code — please try again");
+  let name, warn = null, on_app = false, cid;
+  try {
+    const t = await channels.graph("GET", "oauth/access_token", null, { client_id: app_id, client_secret: secret, code });
+    const tok = t.access_token;
+    if (!waba || !pid) { // fall back: find them from the token
+      const dbg = await channels.graph("GET", "debug_token", null, { input_token: tok, access_token: `${app_id}|${secret}` });
+      for (const g of ((dbg.data || {}).granular_scopes || []))
+        if (g.scope === "whatsapp_business_management" && (g.target_ids || []).length && !waba) waba = String(g.target_ids[0]);
+      if (waba && !pid) {
+        const nums = (await channels.graph("GET", `${waba}/phone_numbers`, tok, { fields: "id" })).data || [];
+        pid = nums.length ? String(nums[0].id) : "";
+      }
+    }
+    if (!(waba && pid)) return c.err("Could not find the WhatsApp number — finish all steps in the Meta window and try again");
+    const info = await channels.graph("GET", pid, tok, { fields: "display_phone_number,verified_name" });
+    const extra = { display: info.display_phone_number, waba_id: waba, embedded: true };
+    // new numbers must be registered with the Cloud API; numbers coming from the WhatsApp Business app (coexistence) must NOT be
+    try { on_app = !!((await channels.graph("GET", pid, tok, { fields: "is_on_biz_app" })).is_on_biz_app); } catch (e) { if (!(e instanceof channels.ChannelError)) throw e; }
+    if (!on_app && !d.coexistence) {
+      const pin = String(Math.floor(100000 + Math.random() * 900000));
+      try {
+        await channels.graph("POST", `${pid}/register`, tok, null, { messaging_product: "whatsapp", pin });
+        extra.pin_enc = await security.enc(pin);
+      } catch (e) {
+        if (!(e instanceof channels.ChannelError)) throw e;
+        await db.log(owner, "warn", "connect", "WhatsApp number registration step", e.message);
+        warn = "Number connected, but Meta did not confirm Cloud API registration yet: " + String(e.message).slice(0, 150);
+      }
+    }
+    try { await channels.graph("POST", `${waba}/subscribed_apps`, tok); }
+    catch (e) { if (!(e instanceof channels.ChannelError)) throw e; warn = (warn ? warn + " | " : "") + "Could not subscribe the number to webhooks: " + String(e.message).slice(0, 150); }
+    name = info.verified_name || info.display_phone_number || pid;
+    cid = await save_connection(owner, "whatsapp", pid, name, null, tok, "embedded", extra);
+  } catch (e) {
+    if (e instanceof UserError) return c.err(e.message);
+    if (!(e instanceof channels.ChannelError)) throw e;
+    await db.log(owner, "error", "connect", "WhatsApp embedded signup failed", e.message);
+    return c.err("WhatsApp connect failed: " + String(e.message).slice(0, 220));
+  }
+  await db.log(owner, "info", "connect", `Connected WhatsApp (embedded signup${on_app ? ", coexistence" : ""}): ${name}`);
+  return { ok: true, id: cid, warning: warn, coexistence: on_app };
+}, { auth: "connect" });
 
 async function _pending(owner) {
   const p = await db.get_setting(owner, "meta_pending");

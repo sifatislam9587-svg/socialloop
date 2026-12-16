@@ -73,13 +73,13 @@
     "delay_minutes": 120,
     "max_count": 2,
     "gap_minutes": 1440,
-    "text": "হ্যালো {first_name}! আপনি কি {product} সম্পর্কে আরও কিছু জানতে চান? 😊",
+    "text": "হ্যালো {first_name}! আপনি কি {product} সম্পর্কে আরও কিছু জানতে চান?",
     "prompt": "The customer went silent. Write a short, polite nudge that restarts the conversation."
    },
    "promised": {
     "enabled": true,
     "mode": "ai",
-    "text": "হ্যালো {first_name}! আপনি বলেছিলেন এই সময়ে জানাবেন — অর্ডারটি কনফার্ম করবেন কি? 😊",
+    "text": "হ্যালো {first_name}! আপনি বলেছিলেন এই সময়ে জানাবেন — অর্ডারটি কনফার্ম করবেন কি?",
     "prompt": "The customer promised to reply at this time. Follow up kindly."
    },
    "window": {
@@ -95,7 +95,7 @@
     "gap_minutes": 720,
     "max_count": 2,
     "max_total": 6,
-    "text": "হ্যালো {first_name}! {product} নিয়ে আর কিছু জানার আছে? আমি সাহায্য করতে পারি 😊",
+    "text": "হ্যালো {first_name}! {product} নিয়ে আর কিছু জানার আছে? আমি সাহায্য করতে পারি",
     "prompt": "The customer replied to our earlier follow-up and was showing interest, then went quiet again. Write a short, warm nudge that continues exactly where the chat stopped."
    },
    "after_order": {
@@ -106,7 +106,7 @@
      "delivered",
      "completed"
     ],
-    "text": "হ্যালো {first_name}! আপনি {product} নিয়েছিলেন — কেমন লাগল? কোনো সমস্যা হলে জানাবেন 😊",
+    "text": "হ্যালো {first_name}! আপনি {product} নিয়েছিলেন — কেমন লাগল? কোনো সমস্যা হলে জানাবেন",
     "prompt": "The customer received their order a few days ago. Ask warmly how the product is, whether they liked it, and gently mention they can order again."
    }
   },

@@ -4,7 +4,7 @@
   const STATUSES = ['pending', 'confirmed', 'on_hold', 'hold_followup', 'cancel_request', 'processing', 'shipped', 'delivered', 'completed', 'cancelled', 'returned'];
   const LBL = { on_hold: 'On hold', hold_followup: 'Hold follow-up', cancel_request: 'Cancel request' };
   const label = (s) => LBL[s] || s[0].toUpperCase() + s.slice(1);
-  const pillColors = { pending: ['#fff3d6', '#c2570a'], on_hold: ['#f1f2f5', '#5b6270'], hold_followup: ['#f3ecff', '#7c3aed'], cancel_request: ['#ffe9dc', '#d9480f'], confirmed: ['#e8f0ff', '#2563eb'], processing: ['#e8f0ff', '#2563eb'], shipped: ['#e8f0ff', '#2563eb'], delivered: ['#e6f7ee', '#12a150'], completed: ['#e6f7ee', '#12a150'], cancelled: ['#feeced', '#e5484d'], returned: ['#feeced', '#e5484d'] };
+  const pillColors = { pending: ['#fff3d6', '#c2570a'], on_hold: ['#f1f2f5', '#5b6270'], hold_followup: ['#f3ecff', '#3b5bdb'], cancel_request: ['#ffe9dc', '#d9480f'], confirmed: ['#e8f0ff', '#2563eb'], processing: ['#e8f0ff', '#2563eb'], shipped: ['#e8f0ff', '#2563eb'], delivered: ['#e6f7ee', '#12a150'], completed: ['#e6f7ee', '#12a150'], cancelled: ['#feeced', '#e5484d'], returned: ['#feeced', '#e5484d'] };
   let prodCache = null;
   const products = async () => prodCache || (prodCache = (await SL.get('/api/products?limit=200').catch(() => ({ items: [] }))).items);
   const statusSel = (o) => { const [bg, fg] = pillColors[o.status] || pillColors.pending; return `<select class="pillsel" data-st="${o.id}" style="background-color:${bg};color:${fg}">${STATUSES.map((s) => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${label(s)}</option>`).join('')}</select>`; };

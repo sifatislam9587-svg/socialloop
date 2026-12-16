@@ -23,7 +23,7 @@
           const b = cfg.bot;
           return `<div class="masterbot ${b.enabled ? 'on' : 'off'}" id="master"><div class="pulse">${SL.i(b.enabled ? 'bot' : 'ban')}</div><div><h3>${b.enabled ? 'Your AI bot is ON' : 'Your AI bot is OFF'}</h3><p>${b.enabled ? 'Customers get instant, intelligent replies 24/7.' : 'No automatic replies, comments or follow-ups will be sent.'}</p></div><label class="switch"><input type="checkbox" id="mastersw" ${b.enabled ? 'checked' : ''}><i></i></label></div>
           <div class="grid g2 mt14">${block('globe', 'Channels', 'Switch the bot on or off per channel', '', ['facebook', 'instagram', 'whatsapp'].map((p) => srow(SL.logo(p, 28), { facebook: 'Messenger', instagram: 'Instagram DMs', whatsapp: 'WhatsApp' }[p], b.platforms[p] ? 'AI is replying' : 'Paused', sw('bot.platforms.' + p, b.platforms[p]))).join(''))}
-          ${block('layers', 'Message types & reply delay', 'Wait a few seconds so the AI answers once, after the customer finishes typing', '', [['text', 'Text', 'text'], ['image', 'Image', 'image'], ['audio', 'Voice', 'mic'], ['video', 'Video', 'video']].map(([k, l, ic]) => srow(SL.i(ic), l + ' messages', `<span class="row gap6">Reply after <input type="number" min="0" max="600" class="input sm" style="width:70px" data-p="bot.delays.${k}" value="${b.delays[k]}"> sec</span>`, sw('bot.types.' + k, b.types[k]))).join(''))}</div>
+          ${block('layers', 'Message types & reply delay', 'Reply arrives this many seconds after the customer’s last message. Split messages are answered together', '', [['text', 'Text', 'text'], ['image', 'Image', 'image'], ['audio', 'Voice', 'mic'], ['video', 'Video', 'video']].map(([k, l, ic]) => srow(SL.i(ic), l + ' messages', `<span class="row gap6">Reply after <input type="number" min="0" max="600" class="input sm" style="width:70px" data-p="bot.delays.${k}" value="${b.delays[k]}"> sec</span>`, sw('bot.types.' + k, b.types[k]))).join(''))}</div>
           <div class="mt14">${block('eye', 'Seen & typing effect', 'Customers see “Seen” and “typing…” just like a real person is replying', '', [['seen', 'Mark as seen', 'The customer sees “Seen” as soon as the bot picks up their message'], ['typing', 'Show “typing…”', 'Shows the typing bubble while the AI prepares its reply'], ['human_pace', 'Human-like pace', 'Longer replies keep “typing…” on a little longer, so it feels natural']].map(([k, l, d]) => srow(SL.i(k === 'seen' ? 'eye' : 'edit'), l, d, sw('bot.effects.' + k, (b.effects || {})[k] !== false))).join('') + `<div class="row gap10 mt8"><span class="small muted grow">Longest “typing…” pause (seconds)</span><input type="number" min="0" max="20" class="input sm" style="width:80px" data-p="bot.effects.typing_max" value="${(b.effects || {}).typing_max ?? 6}"></div>`)}</div>
           <div class="grid g2 mt14">${block('smile', 'Greeting reply', 'Instant fixed reply to “hi / hello / assalamu alaikum” — costs no AI tokens', sw('bot.greeting.enabled', b.greeting.enabled), `<textarea class="textarea" data-p="bot.greeting.text" id="gt">${esc(b.greeting.text)}</textarea>${varChips('gt')}`)}
           ${block('usercheck', 'Smart hand-over & memory', 'When you reply yourself, the AI stays silent for that message', '', `<div class="fgrid"><div class="field"><label>Pause AI after my reply (minutes)</label><input type="number" min="0" class="input" data-p="bot.handover_minutes" value="${b.handover_minutes}"><span class="hint">0 = only skip the message you answered</span></div><div class="field"><label>Conversation memory</label><input type="number" min="4" max="60" class="input" data-p="bot.history_limit" value="${b.history_limit}"><span class="hint">Previous messages the AI remembers</span></div><div class="field full"><label>Shop timezone</label><select class="select" data-p="bot.timezone">${tzs.map((z) => `<option ${z === b.timezone ? 'selected' : ''}>${z}</option>`).join('')}</select><span class="hint">Used for “I’ll tell you this evening” follow-ups and the sending window</span></div></div>`)}</div>`;
@@ -89,8 +89,34 @@
           const sg = e.target.closest('.seg button'); if (sg) { const k = sg.parentElement.id.includes('reply') ? 'reply' : 'dm'; const cur = $('#r-' + k + '-txt', m.el).value; r[k][r[k].mode === 'ai' ? 'prompt' : 'text'] = cur; r[k].mode = sg.dataset.v; sg.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === sg)); $('#r-' + k + '-lbl', m.el).textContent = r[k].mode === 'ai' ? 'AI instruction' : 'Message to send'; $('#r-' + k + '-txt', m.el).value = r[k].mode === 'ai' ? r[k].prompt : r[k].text; }
         });
       };
+      /* ---- tiles: every settings block becomes a card; click opens only that block (logic untouched, blocks stay in the DOM) ---- */
+      let sec = null;
+      const tilize = (html) => {
+        const tpl = document.createElement('template'); tpl.innerHTML = html; const root = tpl.content;
+        const master = root.querySelector('.masterbot'); const masterHtml = master ? master.outerHTML : ''; if (master) master.remove();
+        const blocks = [...root.querySelectorAll('.sblock')].filter((b) => !(b.parentElement && b.parentElement.closest('.sblock')));
+        if (!blocks.length) return html;
+        const info = blocks.map((b, i) => {
+          const h = b.querySelector(':scope > .chead h3'), sm = b.querySelector(':scope > .chead small'), ico = b.querySelector(':scope > .chead .ico');
+          const first = b.querySelector('.srow .thumb, .srow .platlogo');
+          const title = h ? h.textContent.trim() : (tab === 'comments' ? 'Platforms' : 'Settings');
+          const sub = sm ? sm.textContent.trim() : '';
+          const icon = ico ? ico.innerHTML : first ? first.outerHTML : SL.i('layers');
+          let st = '';
+          const head = b.querySelector(':scope > .chead input[type=checkbox]');
+          if (head) st = head.hasAttribute('checked') ? '<span class="bt-st on">Active</span>' : '<span class="bt-st off">Paused</span>';
+          else { const sws = [...b.querySelectorAll('.srow input[type=checkbox]')]; if (sws.length) { const on = sws.filter((x) => x.hasAttribute('checked')).length; st = on === sws.length ? '<span class="bt-st on">Active</span>' : on === 0 ? '<span class="bt-st off">Paused</span>' : `<span class="bt-st part">${on}/${sws.length}</span>`; } }
+          return { i, title, sub, icon, st, html: b.outerHTML };
+        });
+        blocks.forEach((b) => b.remove());
+        const leftover = [...root.children].filter((n) => n.textContent.trim() || n.querySelector('input,button,textarea,select')).map((n) => n.outerHTML).join('');
+        const cur = sec !== null && info[sec] ? sec : null;
+        const tiles = `<div class="bt-grid ${cur !== null ? 'bt-hidden' : ''}">${info.map((x) => `<button type="button" class="bt-tile" data-sec="${x.i}" style="animation-delay:${x.i * 45}ms"><div class="bt-top"><span class="bt-ico">${x.icon}</span>${x.st}</div><div><h4>${esc(x.title)}</h4>${x.sub ? `<p>${esc(x.sub)}</p>` : ''}</div><span class="bt-go">Open${SL.i('arrowright')}</span></button>`).join('')}</div>`;
+        const detail = `<div class="bt-detail ${cur === null ? 'bt-hidden' : ''}"><div class="bt-bar"><button type="button" class="bt-back" data-secback>${SL.i('arrowleft')}All settings</button><span class="bt-crumb"><b>${cur !== null ? esc(info[cur].title) : ''}</b></span></div>${info.map((x) => `<div class="bt-sec ${x.i === cur ? 'show' : ''}">${x.html}</div>`).join('')}</div>`;
+        return masterHtml + tiles + detail + leftover;
+      };
       const draw = () => {
-        const html = pages[tab] ? pages[tab]() : pages.messages();
+        const html = tilize(pages[tab] ? pages[tab]() : pages.messages());
         $('#bc').innerHTML = tab === 'alerts' && !paid ? SL.lock(false, html) : SL.lock(paid, html, 'AI automation, comment automation and follow-ups are locked on the Free plan. Upgrade to Pro to switch them on.');
         if (tab === 'followup') { loadQueue(); loadPrev(); loadHist(); }
       };
@@ -110,6 +136,8 @@
       });
       el.addEventListener('click', async (e) => {
         const t = e.target;
+        const tl = t.closest('[data-sec]'); if (tl) { sec = +tl.dataset.sec; draw(); const pn = el.closest('.panel'); if (pn) pn.scrollTo({ top: 0 }); return; }
+        if (t.closest('[data-secback]')) { sec = null; draw(); const pn = el.closest('.panel'); if (pn) pn.scrollTo({ top: 0 }); return; }
         const cs = t.closest('[data-cseg]'); if (cs) { camp[cs.dataset.cseg] = cs.dataset.v; const tx = $('#cm-text'); if (tx) camp.text = tx.value; draw(); return; }
         if (t.closest('#cmall')) { campOff.clear(); drawList(); return; } if (t.closest('#cmnone')) { campList.forEach((c) => campOff.add(c.id)); drawList(); return; }
         if (t.closest('#cmsend')) { const b = t.closest('#cmsend'); const tx = $('#cm-text'); camp.text = tx ? tx.value : camp.text; if (camp.text.trim().length < 3) return SL.toast('Write the message first', 'error'); const ok = await SL.confirm({ title: 'Send this message now?', text: 'It goes to every matching customer. This cannot be undone.', confirmText: 'Send now' }); if (!ok) return; await SL.guard(async () => { const ids = campList.filter((c) => !campOff.has(c.id)).map((c) => c.id); if (!ids.length) return SL.toast('Select at least one customer', 'error'); const r = await SL.post('/api/campaigns', { text: camp.text, mode: camp.mode, ids, ...campAud() }); SL.toast(`Sending to ${r.total} customers…`, 'success'); camp.text = ''; draw(); }, b); return; }

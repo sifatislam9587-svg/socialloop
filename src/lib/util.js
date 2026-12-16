@@ -30,7 +30,7 @@ export function safe_public_url(url) {
 export const urlsafeToken = (n = 24) => { const b = crypto.getRandomValues(new Uint8Array(n)); let s = ""; for (const x of b) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
 export const randHex = (n = 16) => [...crypto.getRandomValues(new Uint8Array(n))].map((x) => x.toString(16).padStart(2, "0")).join("");
 export const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
-export const unb64 = (s) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
+export const unb64 = (s) => { const bin = atob(s), n = bin.length, out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = bin.charCodeAt(i); return out; };
 export const mimeExt = (mime) => ({ "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/webm": ".webm", "audio/wav": ".wav", "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "application/pdf": ".pdf" }[(mime || "").split(";")[0].trim().toLowerCase()] || ".bin");
 export const extMime = (name) => ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", webm: "video/webm", wav: "audio/wav", mp4: "video/mp4", mov: "video/quicktime", pdf: "application/pdf", svg: "image/svg+xml" }[String(name).split(".").pop().toLowerCase()] || "application/octet-stream");
 /** Python truthiness: [] {} "" 0 null undefined are falsy (JS treats [] and {} as truthy!) */

@@ -1,8 +1,9 @@
 // Media storage. Uses R2 (env.MEDIA) when bound, otherwise D1 (chunked blobs). Keys look like "m/<owner>/<name>.jpg".
 import * as db from "./db.js";
 import { env } from "./runtime.js";
+import { b64, unb64 } from "./util.js";
 
-const CHUNK = 900 * 1024; // D1 rows must stay well below 2 MB
+const CHUNK = 700 * 1024; // D1 rows must stay well below 2 MB (stored as base64 text: ~1.33x)
 
 export async function put(key, bytes, mime = "application/octet-stream") {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -11,7 +12,7 @@ export async function put(key, bytes, mime = "application/octet-stream") {
   await db.run("DELETE FROM media_blobs WHERE key=?", [key]);
   for (let i = 0, part = 0; i < Math.max(u8.length, 1); i += CHUNK, part++) {
     await db.run("INSERT INTO media_blobs(key,part,mime,size,data,created_at) VALUES(?,?,?,?,?,?)",
-      [key, part, mime, u8.length, Array.from(u8.slice(i, i + CHUNK)), db.now()]);
+      [key, part, mime, u8.length, b64(u8.subarray(i, i + CHUNK)), db.now()]); // base64 text: far cheaper than a number array on the free CPU limit
   }
   return key;
 }
@@ -25,7 +26,7 @@ export async function get(key) {
   const rows = await db.q("SELECT part,mime,size,data FROM media_blobs WHERE key=? ORDER BY part", [key]);
   if (!rows.length) return null;
   const out = new Uint8Array(rows[0].size); let off = 0;
-  for (const r of rows) { const d = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : Uint8Array.from(r.data); out.set(d, off); off += d.length; }
+  for (const r of rows) { const d = typeof r.data === "string" ? unb64(r.data) : r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : Uint8Array.from(r.data); out.set(d, off); off += d.length; } // old rows may be byte arrays
   return { bytes: out, mime: rows[0].mime, size: rows[0].size };
 }
 export async function del(key) {

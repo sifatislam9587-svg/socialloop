@@ -10,7 +10,11 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const dget = (o, k, d) => (o && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : d);
 const plen = (s) => [...String(s)].length;
 const str = (v) => (v == null || v === false || v === "" || v === 0 ? "" : String(v));
-const redir = (c, url) => c.redirect(encodeURI(url));
+const redir = (c, url) => c.redirect(url);
+// Popup sign-in: after a successful login the small popup page just closes itself (the login page notices the new session and moves on).
+const popupDone = (c, url) => new Response(
+  `<!doctype html><meta charset="utf-8"><title>Signing in…</title><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px;color:#333">Signing you in…<script>var to=${JSON.stringify(url)};try{window.close()}catch(e){}setTimeout(function(){location.href=to},1500)</script>`,
+  { headers: { "content-type": "text/html; charset=utf-8" } });
 
 async function _platform() { return (await db.get_setting(0, "platform", {})) || {}; }
 
@@ -104,7 +108,7 @@ get("/auth/google", async (c) => {
   const [cid, sec] = await _google_creds(c);
   if (!(cid && sec)) return redir(c, "/login?error=Google+sign-in+is+not+configured+yet");
   const state = urlsafeToken(16);
-  await setState(c, GCOOKIE, { g_state: state });
+  await setState(c, GCOOKIE, { g_state: state, popup: c.args.get("popup") === "1" });
   const q = new URLSearchParams({ client_id: cid, redirect_uri: await _redirect_uri(c), response_type: "code", scope: "openid email profile", state, prompt: "select_account" });
   return redir(c, "https://accounts.google.com/o/oauth2/v2/auth?" + q.toString());
 });
@@ -112,6 +116,8 @@ get("/auth/google", async (c) => {
 get("/auth/google/callback", async (c) => {
   const [cid, sec] = await _google_creds(c);
   const st = await popState(c, GCOOKIE);
+  const popup = !!(st && st.popup);
+  const done = (url) => (popup && !url.startsWith("/login") ? popupDone(c, url) : redir(c, url));
   if ((c.args.get("state") ?? null) !== ((st && st.g_state) ?? null) || !c.args.get("code")) return redir(c, "/login?error=Google+sign-in+failed");
   let info;
   try {
@@ -145,5 +151,5 @@ get("/auth/google/callback", async (c) => {
     await db.run("UPDATE users SET google_id=COALESCE(google_id,?), avatar=COALESCE(avatar,?) WHERE id=?", [info.sub ?? null, info.picture ?? null, u.id]);
   }
   await _login(c, u);
-  return redir(c, u.role === "admin" ? "/admin" : "/app");
+  return done(u.role === "admin" ? "/admin" : "/app");
 });

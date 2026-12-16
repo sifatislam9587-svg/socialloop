@@ -11,5 +11,8 @@ get("/", (c) => c.redirect("/app"));
 get("/login", (c) => asset(c, "/static/login.html"));
 get("/app", (c) => asset(c, "/static/app.html"));
 get("/admin", (c) => asset(c, c.user && c.user.role === "admin" ? "/static/admin.html" : "/static/admin-login.html"));
+get("/privacy", (c) => asset(c, "/legal/privacy.html"));
+get("/terms", (c) => asset(c, "/legal/terms.html"));
+get("/data-deletion", (c) => asset(c, "/legal/data-deletion.html"));
 get("/healthz", (c) => ({ ok: true }));
 get("/static/<path:p>", (c) => asset(c, "/static/" + c.params.p, { "cache-control": "public, max-age=300" }));

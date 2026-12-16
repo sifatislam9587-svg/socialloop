@@ -5,13 +5,67 @@
 
   /* ---------------- accounts ---------------- */
   const PNAME = { facebook: 'Facebook Messenger', instagram: 'Instagram', whatsapp: 'WhatsApp Business' };
-  const PDESC = { facebook: 'Messenger inbox, comment replies and AI sales assistant for your Page.', instagram: 'Instagram DMs and comments. Comes along automatically when your Facebook Page is linked to it.', whatsapp: 'WhatsApp Business messages in the same inbox.' };
+  const PDESC = { facebook: 'Messenger inbox, comment replies and AI sales assistant for your Page.', instagram: 'Instagram DMs and comments. Connect directly with your Instagram Professional account.', whatsapp: 'WhatsApp Business messages in the same inbox.' };
+  function oneClick(p, j) {
+    const off = 'pointer-events:none;opacity:.5';
+    const btn = (href, ok, label, pp, extra = '') => `<a class="btn btn-primary" ${href ? `href="${href}"` : ''} ${extra} style="height:46px;padding:0 22px;${ok ? '' : off}">${SL.logo(pp, 22)}${label}</a>`;
+    const warn = (t) => `<div class="alert mb14">${SL.i('info')}<span>${t}</span></div>`;
+    if (p === 'instagram') {
+      return `<p class="muted mb14">Log in with your Instagram Professional (Business/Creator) account. No Facebook Page is needed.</p>
+        ${j.ig_ready ? '' : warn('Instagram login hasn’t been enabled by the platform admin yet — use Manual connect below' + (j.meta_ready ? ', or the Facebook Page method.' : '.'))}
+        <div class="row gap10 wrap">${btn('/connect/instagram/start', j.ig_ready, 'Continue with Instagram', 'instagram')}
+        ${j.meta_ready ? `<a class="btn btn-ghost" href="/connect/meta/start?target=instagram" style="height:46px">Use my Facebook Page instead</a>` : ''}</div>`;
+    }
+    if (p === 'whatsapp') {
+      return `<p class="muted mb14">Official WhatsApp Embedded Signup. Choose how your number is set up:</p>
+        ${j.wa_ready ? '' : warn('WhatsApp Embedded Signup hasn’t been enabled by the platform admin yet — use Manual connect below.')}
+        <div class="row gap10 wrap">${btn('', j.wa_ready, 'Connect WhatsApp Business', 'whatsapp', 'id="wa-es" data-mode="new"')}
+        <a class="btn btn-ghost ${j.wa_ready ? '' : 'disabled'}" id="wa-es2" data-mode="coex" style="height:46px;${j.wa_ready ? '' : off}">Use my existing WhatsApp Business app (phone + dashboard)</a></div>
+        <div class="xs muted mt14" id="wa-st"></div>`;
+    }
+    return `<p class="muted mb14">Log in with Facebook and choose the Page(s) to connect.</p>
+      ${j.meta_ready ? '' : warn('One-click connect hasn’t been enabled by the platform admin yet — use Manual connect below.')}
+      ${btn('/connect/meta/start?target=facebook', j.meta_ready, 'Continue with Facebook', 'facebook')}`;
+  }
+  let fbSdk;
+  function loadFB(appId, ver) {
+    if (fbSdk) return fbSdk;
+    fbSdk = new Promise((res, rej) => {
+      window.fbAsyncInit = () => { window.FB.init({ appId, autoLogAppEvents: true, xfbml: false, version: ver }); res(window.FB); };
+      const s = document.createElement('script'); s.async = true; s.src = 'https://connect.facebook.net/en_US/sdk.js'; s.onerror = () => { fbSdk = null; rej(new Error('Could not load the Facebook SDK (blocked by browser or network).')); };
+      document.head.appendChild(s);
+    });
+    return fbSdk;
+  }
+  async function embeddedSignup(j, mode, st, done) {
+    const say = (t) => { if (st) st.textContent = t; };
+    try {
+      say('Opening Meta…');
+      const FB = await loadFB(j.app_id, j.graph_ver || 'v21.0');
+      let ids = null;
+      const onMsg = (ev) => {
+        if (!/facebook\.com$/.test(new URL(ev.origin).hostname)) return;
+        try { const d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; if (d && d.type === 'WA_EMBEDDED_SIGNUP') { if (d.event && d.event.startsWith('FINISH')) ids = d.data || {}; else if (d.event === 'CANCEL') say('Cancelled.'); } } catch (e) { /* not ours */ }
+      };
+      window.addEventListener('message', onMsg);
+      const extras = { setup: {}, sessionInfoVersion: '3' };
+      if (mode === 'coex') extras.featureType = 'whatsapp_business_app_onboarding';
+      FB.login((resp) => {
+        setTimeout(async () => {
+          window.removeEventListener('message', onMsg);
+          const code = resp && resp.authResponse && resp.authResponse.code;
+          if (!code) { say('Not completed. You can try again.'); return; }
+          say('Finishing…');
+          const r = await SL.post('/api/connect/whatsapp/embedded', { code, phone_number_id: ids && ids.phone_number_id, waba_id: ids && ids.waba_id, coexistence: mode === 'coex' });
+          if (r.ok) { SL.toast('WhatsApp connected' + (r.coexistence ? ' (works on your phone too)' : ''), 'success'); if (r.warning) SL.toast(r.warning, 'warning', { ms: 9000 }); done(); } else say(r.error || 'Failed');
+        }, 600);
+      }, { config_id: j.wa_config_id, response_type: 'code', override_default_response_type: true, extras });
+    } catch (e) { say(e.message || 'Failed'); }
+  }
   function connectModal(p, j, done) {
     const ph = { facebook: ['Page ID', 'Page access token', ''], instagram: ['Instagram Business Account ID', 'Access token', 'Linked Facebook Page ID (recommended)'], whatsapp: ['Phone Number ID', 'System-user / permanent access token', 'WhatsApp Business Account (WABA) ID'] }[p];
     const m = SL.modal({ size: 'lg', icon: 'plug', title: 'Connect ' + PNAME[p], body: `<div class="row gap10 mb14">${SL.logo(p, 38)}<div class="muted small">${PDESC[p]}</div></div>
-      <div id="cm-one"><p class="muted mb14">${p === 'instagram' ? 'Log in with Facebook and choose the Instagram account — if it is already connected through its Facebook Page you don’t need to do this again.' : p === 'whatsapp' ? 'Log in with Facebook and choose your WhatsApp Business number.' : 'Log in with Facebook and choose the Page(s) to connect.'}</p>
-        ${j.meta_ready ? '' : `<div class="alert mb14">${SL.i('info')}<span>One-click connect hasn’t been enabled by the platform admin yet — use Manual connect below.</span></div>`}
-        <a class="btn btn-primary" href="/connect/meta/start?target=${p}" style="height:46px;padding:0 22px;${j.meta_ready ? '' : 'pointer-events:none;opacity:.5'}">${SL.logo('facebook', 22)}Continue with Facebook</a></div>
+      <div id="cm-one">${oneClick(p, j)}</div>
       <div class="sblock mt14"><div class="row" style="cursor:pointer" id="mtoggle"><span class="thumb">${SL.i('key')}</span><div class="grow"><b>Manual connect</b><div class="small muted">Advanced — paste an access token yourself</div></div><span id="marr">${SL.i('chevd')}</span></div>
       <div id="cm-man" class="hidden mt14"><div class="fgrid"><div class="field"><label>${ph[0]}</label><input class="input" id="m-id" autocomplete="off"></div><div class="field full"><label>Access token</label><div class="inwrap"><input class="input" type="password" id="m-t" autocomplete="off" placeholder="${ph[1]}"><button class="eye" type="button">${SL.i('eye')}</button></div></div>${p === 'facebook' ? '' : `<div class="field"><label>${ph[2]}</label><input class="input" id="m-x1" autocomplete="off"></div>`}<div class="field"><label>App secret (only for your own Meta app)</label><input class="input" type="password" id="m-sec" autocomplete="off" placeholder="Optional"></div></div>
         <hr style="border:0;border-top:1px dashed var(--line2);margin:16px 0"><b class="small">Webhook settings for your own Meta app</b><div class="xs muted mb8">Add this callback URL & verify token in Meta → Webhooks and subscribe to <span class="mono">${{ facebook: 'messages, messaging_postbacks, feed', instagram: 'messages, comments', whatsapp: 'messages' }[p]}</span>.</div><div class="col gap6"><div><div class="xs muted">Callback URL</div>${SL.copyline(j.webhook_url)}</div><div><div class="xs muted">Verify token</div>${SL.copyline(j.verify_token || '')}</div></div></div></div>`,
@@ -19,12 +73,14 @@
     const go = () => m['Connect account'];
     const sw = (open) => { $('#cm-man', m.el).classList.toggle('hidden', !open); $('#marr', m.el).style.transform = open ? 'rotate(180deg)' : ''; const g = go(); if (g) g.style.display = open ? '' : 'none'; };
     m.el.addEventListener('click', (e) => { if (e.target.closest('#mtoggle')) sw($('#cm-man', m.el).classList.contains('hidden')); });
+    m.el.addEventListener('click', (e) => { const w = e.target.closest('#wa-es,#wa-es2'); if (w && j.wa_ready) { e.preventDefault(); embeddedSignup(j, w.dataset.mode, $('#wa-st', m.el), () => { m.close(); done(); }); } });
     setTimeout(() => sw(false), 0);
   }
   async function accountsTab(box, ctx) {
     const j = await SL.get('/api/connections');
     const by = (p) => j.items.filter((c) => c.platform === p);
     const used = j.items.length, max = j.max_accounts;
+    if (ctx.query.get('ok')) SL.toast(ctx.query.get('ok'), 'success', { ms: 7000 });
     box.innerHTML = `${ctx.query.get('error') ? `<div class="alert red mb14">${SL.i('alert')}<span>${esc(ctx.query.get('error'))}</span></div>` : ''}
       <div class="row between wrap mb14"><div><h3 style="font-size:18px">Integrations</h3><div class="small muted">Connect each channel separately — one click or manually with your own token.</div></div><div class="small muted">${max ? `<b>${used}</b> / ${max} accounts` : `<b>${used}</b> accounts connected`}</div></div>
       <div class="grid g3 mb14">${['facebook', 'instagram', 'whatsapp'].map((p) => `<div class="card col" style="gap:0"><div class="row">${SL.logo(p, 44)}<div class="grow"><b style="font-size:16px">${PNAME[p]}</b><div class="xs muted">${by(p).length ? by(p).length + ' connected' : 'Not connected'}</div></div><span class="statdot ${by(p).length ? '' : 'gray'}"></span></div>
@@ -61,7 +117,7 @@
     const draw = () => {
       const prov = j.catalog.find((p) => p.id === sel); const existing = j.connections.find((c) => c.provider === sel);
       let models = (live || prov.models).slice().reverse().filter((m) => (filter === 'all' || m[filter]) && (!q || (m.id + m.label).toLowerCase().includes(q)));
-      const inner = `<div class="card mb14"><div class="chead"><span class="ico">${SL.i('key')}</span><div class="grow"><h3>Who pays for AI?</h3><small>Choose how the bot gets its AI power</small></div></div><div class="grid g2"><div class="pcard ${j.key_mode === 'own' ? 'on' : ''}" data-km="own"><span class="pi" style="background:var(--grad)">${SL.i('key', 20)}</span><div><b>My own API key</b><div class="xs muted">You pay the AI provider directly — best price, full control</div></div></div><div class="pcard ${j.key_mode === 'platform' ? 'on' : ''}" data-km="platform"><span class="pi" style="background:#111114">${SL.i('zap', 20)}</span><div><b>Platform AI key</b><div class="xs muted">Use Social Loop’s AI — usage is tracked ${j.platform.ready ? '' : '· <span style="color:var(--red)">not set up yet</span>'}</div></div></div></div></div>
+      const inner = `<div class="card mb14"><div class="chead"><span class="ico">${SL.i('key')}</span><div class="grow"><h3>Who pays for AI?</h3><small>Choose how the bot gets its AI power</small></div></div><div class="grid g2"><div class="pcard ${j.key_mode === 'own' ? 'on' : ''}" data-km="own"><span class="pi" style="background:var(--grad)">${SL.i('key', 20)}</span><div><b>My own API key</b><div class="xs muted">You pay the AI provider directly — best price, full control</div></div></div><div class="pcard ${j.key_mode === 'platform' ? 'on' : ''}" data-km="platform"><span class="pi" style="background:#3b5bdb">${SL.i('zap', 20)}</span><div><b>Platform AI key</b><div class="xs muted">Use Social Loop’s AI — usage is tracked ${j.platform.ready ? '' : '· <span style="color:var(--red)">not set up yet</span>'}</div></div></div></div></div>
       ${mediaCard()}
       ${j.key_mode === 'platform' ? `<div class="alert blue">${SL.i('zap')}<span>You’re using the platform’s AI${j.platform.ready ? ` (<b>${esc(j.platform.provider)} · ${esc(j.platform.model)}</b>)` : ''}. No key needed.</span></div>` : `
       <div class="card mb14"><div class="chead"><span class="ico">${SL.i('cpu')}</span><div class="grow"><h3>Choose an AI</h3><small>Every model each provider has released is listed, with what it can understand</small></div></div><div class="pgrid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">${j.catalog.map((p) => `<div class="pcard ${sel === p.id ? 'on' : ''}" data-prov="${p.id}" style="padding:11px 12px"><span class="pi" style="background:${p.color};width:36px;height:36px;font-size:14px">${esc(p.name[0])}</span><div style="min-width:0"><b class="ellip" style="display:block">${esc(p.name)}</b><div class="xs muted">${p.models.length} models${j.connections.find((c) => c.provider === p.id) ? ' · <span style="color:var(--green)">saved</span>' : ''}</div></div></div>`).join('')}</div></div>

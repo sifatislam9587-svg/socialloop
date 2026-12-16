@@ -2,12 +2,12 @@
 // generate(owner, system, turns, opts) — opts = {kind, customer_id, json_mode, max_tokens, cred} (Python kwargs).
 import * as db from "./lib/db.js";
 import * as security from "./lib/security.js";
-import { fetchT, env } from "./lib/runtime.js";
+import { fetchT, env, sleep } from "./lib/runtime.js";
 import { b64 as _b64, mimeExt, truthy } from "./lib/util.js";
 import { PROVIDERS, HELPERS, capabilities, is_chat_model } from "./catalog.js";
 import * as channels from "./channels.js";
 
-const TIMEOUT = 45;
+const TIMEOUT = 28; // Python uses 90 s; Workers background work is cut off ~30 s after the request, so fail cleanly before that
 
 export class AIError extends Error { constructor(m) { super(m); this.name = "AIError"; } }
 export class PlanLocked extends AIError { constructor(m) { super(m); this.name = "PlanLocked"; } }
@@ -216,9 +216,17 @@ export async function generate(owner, system, turns, opts = {}) {
   for (const k of ready) {
     const c2 = { ...cred, key: k };
     try {
-      if (kindname === "gemini") [text, tin, tout] = await _gemini(c2, system, turns, json_mode, max_tokens);
-      else if (kindname === "anthropic") [text, tin, tout] = await _anthropic(c2, system, turns, max_tokens);
-      else [text, tin, tout] = await _openai(c2, system, turns, json_mode, max_tokens);
+      const call = () => (kindname === "gemini" ? _gemini(c2, system, turns, json_mode, max_tokens)
+        : kindname === "anthropic" ? _anthropic(c2, system, turns, max_tokens) : _openai(c2, system, turns, json_mode, max_tokens));
+      // provider overloaded (503 "high demand" etc.): wait a little and try again, up to 3 times in total
+      for (let attempt = 0; ; attempt++) {
+        try { [text, tin, tout] = await call(); break; }
+        catch (e) {
+          const m = String((e && e.message) || "").toLowerCase();
+          if (attempt >= 2 || !(e instanceof AIError) || !/error (500|502|503|504)|unavailable|high demand|overloaded/.test(m)) throw e;
+          await sleep(attempt === 0 ? 2000 : 4000);
+        }
+      }
       break;
     } catch (e) {
       if (!(e instanceof AIError)) throw e;

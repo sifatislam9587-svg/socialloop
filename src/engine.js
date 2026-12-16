@@ -282,11 +282,42 @@ export async function effects(owner) {
   return ((await db.get_setting(owner, "bot")) || {}).effects || {};
 }
 
+export const QUIET_SEC = 3;
+const MAX_INPROC_WAIT = 22; // Workers: background work after a response lives ~30 s -> never wait longer than this in one run
+
+/** Moment (unix time) when the reply must reach the customer = last customer message + chosen delay. */
+export async function reply_deadline(owner, job, pend) {
+  const bot = await db.get_setting(owner, "bot");
+  const mt = pend.length ? pend[pend.length - 1].type : "text";
+  const delay = parseInt(bot.delays[mt in bot.delays ? mt : "text"] ?? 6, 10);
+  return job.created_at + delay;
+}
+
+/** True when the customer wrote again (or someone replied) after we collected `pend`. */
+export async function _stale(cust_id, pend) {
+  const cur = await pending_inbound(cust_id);
+  const last = pend[0]._last ?? pend[pend.length - 1].id;
+  return !cur.length || cur[cur.length - 1].id !== last;
+}
+
+/** Wait until time t (unix s); give up early (false) if the customer wrote again meanwhile. */
+export async function _wait_until(t, cust_id, pend) {
+  const limit = Date.now() / 1000 + MAX_INPROC_WAIT;
+  t = Math.min(t, limit);
+  while (Date.now() / 1000 < t) {
+    await sleep(Math.min(2, Math.max(0.05, t - Date.now() / 1000)) * 1000);
+    if (Date.now() / 1000 < t && (await _stale(cust_id, pend))) return false;
+  }
+  return !(await _stale(cust_id, pend));
+}
+
 export async function schedule_reply(owner, cust, mtype) {
   const bot = await db.get_setting(owner, "bot");
   if (!(await can_auto(owner, cust, ["text", "image", "audio", "video"].includes(mtype) ? mtype : null, bot))) return;
   const delay = parseInt(bot.delays[mtype in bot.delays ? mtype : "text"] ?? 6, 10);
-  const run_at = db.now() + delay;
+  // The AI starts after a short quiet window (so split messages are grouped); the REPLY itself lands
+  // exactly `delay` seconds after the customer's last message (see process_reply / reply_deadline).
+  const run_at = db.now() + Math.min(delay, QUIET_SEC);
   // debounce: only the newest pending reply job survives (pending_inbound() then answers everything unanswered at once)
   await db.batch([
     ["UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind='reply' AND status='pending'", [cust.id]],
@@ -307,26 +338,26 @@ export async function process_reply(job) {
   let pend = await pending_inbound(cust.id);
   if (!pend.length) return; // admin (or someone) already answered -> AI stays silent
   const bot = await db.get_setting(owner, "bot");
+  const last_id = pend[pend.length - 1].id;
   pend = pend.filter((m) => truthy(bot.types[m.type] ?? true));
   if (!pend.length || !(await can_auto(owner, cust, null, bot))) return;
+  for (const m of pend) m._last = last_id;
+  const deadline = await reply_deadline(owner, job, pend);
   const fx = bot.effects || {};
-  // "Seen" appears only once the wait time is over, then typing starts right after
-  if (truthy(fx.seen ?? true)) {
-    await mark_seen(owner, cust, false);
-    await sleep(1000);
-  }
+  // "Seen" appears once the customer has stopped writing for a moment; typing starts right with it
+  if (truthy(fx.seen ?? true)) await mark_seen(owner, cust, false);
   // fixed greeting (costs no tokens)
   if (bot.greeting.enabled && pend.every((m) => m.type === "text" && GREETING_RE.test(m.text || ""))
     && !(await db.one("SELECT id FROM messages WHERE customer_id=? AND direction='out' AND status!='failed' AND created_at>?", [cust.id, db.now() - 6 * 3600]))) {
     const gtxt = await render_vars(bot.greeting.text, cust, owner);
-    await withTyping(owner, cust, fx, async (ty) => {
-      await ty.pace(gtxt, fx);
+    await withTyping(owner, cust, fx, async () => {
+      if (!(await _wait_until(deadline, cust.id, pend))) return;
       await send_out(owner, cust, "text", gtxt, null, "ai");
     });
     return;
   }
   try {
-    await run_ai_reply(owner, cust, pend, bot);
+    await run_ai_reply(owner, cust, pend, bot, deadline);
   } catch (e) {
     if (isPlanLocked(e)) return;
     if (isAIError(e)) await err(owner, "AI reply failed", e);
@@ -344,7 +375,9 @@ export const DEFAULT_PROMPT = ("You are a real, experienced salesperson at {shop
 
 export const STYLE_RULES = `
 ## HOW TO TALK (always follow)
-- Sound like a human, never a bot. No headings, no bullet lists, no markdown, no "As an AI". Plain chat text, at most 1 emoji.
+- Sound like a real person typing on a phone, never a bot. No headings, no bullet lists, no markdown, no "As an AI". Plain chat text.
+- NO emoji by default. A real shopkeeper almost never uses them. Use one only very rarely (about 1 reply in 10), and only if the customer used emoji first. Never end every message with a smiley.
+- Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
 - Product list question ("what do you have?"): give ONLY the product names (comma separated or one short line), no prices, no descriptions, and send NO images. Then ask which one they want to know about.
 - Send product images ONLY when the customer asks for a photo/picture, or is clearly deciding on ONE specific product (max 1 image, never all). Never send images for a general list.
@@ -356,7 +389,7 @@ export const STYLE_RULES = `
 The order sheet needs ONLY: name, phone number, full delivery address, product (with variant if any) and quantity. NEVER ask for email or anything else.
 1. The moment the customer shows buying intent ("order korbo", "nibo", "confirm", "kinbo"...), do NOT ask "do you want to confirm?". Go straight to collecting details.
 2. Send ONE neat message asking for all MISSING details together, as a short fill-in list, e.g. (adapt the language to the customer):
-   "অর্ডারটি সম্পন্ন করতে দয়া করে তথ্যগুলো দিন 😊
+   "অর্ডারটি সম্পন্ন করতে দয়া করে তথ্যগুলো দিন
    নাম:
    ফোন নম্বর:
    পূর্ণ ঠিকানা:
@@ -384,6 +417,7 @@ Return ONE valid, compact JSON object and nothing else (no markdown, no text out
  "customer": {"name": null, "phone": null, "address": null, "interest": null},  // fill only what the customer told you
  "order": null,                    // or {"items":[{"product":"name","variant":"e.g. Red / L","qty":1,"price":0}],"name":"","phone":"","address":"","delivery_charge":0,"discount":0,"note":""} — ONLY after the customer confirmed
  "followup_at": null,              // "YYYY-MM-DD HH:MM" (shop local time) if the customer promised to reply at a specific time (e.g. "I'll tell you this evening" -> 18:00)
+ "stop_followups": false,          // true if the chat is naturally finished or we must NOT chase them: customer says they will call / phone / visit / talk to us directly, already ordered, said no / not interested, or asked not to be disturbed. Think about the real meaning, not just keywords. false if they are still interested and a later nudge would help.
  "needs_human": false,             // true if you are unsure, the request is unusual, a complaint, or data is missing
  "reason": ""                      // short reason when needs_human is true
 }
@@ -491,12 +525,14 @@ export async function build_turns(cust, pend, limit) {
   return turns;
 }
 
-export async function run_ai_reply(owner, cust, pend, bot) {
+/** Seen -> 'typing…' right away and it stays on while the AI thinks -> reply lands at `deadline`. */
+export async function run_ai_reply(owner, cust, pend, bot, deadline = null) {
   const fx = bot.effects || {};
   await withTyping(owner, cust, fx, async (ty) => {
     const data = await _generate_reply(owner, cust, pend, bot);
-    if (data === null) return;
-    await ty.pace(data.reply || "", fx);
+    if (data === null || (await _stale(cust.id, pend))) return; // customer wrote again -> the newer job answers everything together
+    if (deadline === null) await ty.pace(data.reply || "", fx);
+    else if (!(await _wait_until(deadline, cust.id, pend))) return;
     await _deliver_reply(owner, cust, data);
   });
 }
@@ -545,7 +581,13 @@ async function _deliver_reply(owner, cust, data) {
     await db.run(`UPDATE customers SET ${sets.join(",")}, updated_at=? WHERE id=?`, [...args, db.now(), cust.id]);
     cust = await db.one("SELECT * FROM customers WHERE id=?", [cust.id]);
   }
-  let reply = (data.reply || "").trim();
+  let reply = await humanize((data.reply || "").trim(), cust.id);
+  // The AI decides whether nudging this customer later still makes sense (before send_out schedules the next one)
+  if (data.stop_followups === true) {
+    await stop_followups(cust.id, "AI: " + String(data.reason || "chat finished / customer will contact us").slice(0, 150));
+  } else if (cust.fu_stage === "stopped" && /^(AI:|Auto:)/.test(String(cust.fu_reason || ""))) {
+    await db.run("UPDATE customers SET fu_stage='', fu_reason='' WHERE id=?", [cust.id]); // customer is active again -> AI judges afresh
+  }
   const prev = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
   const norm = (s) => String(s || "").replace(new RegExp(NW + "+", "gu"), "");
   if (reply && prev && norm(prev.text) === norm(reply)) {
@@ -569,7 +611,7 @@ async function _deliver_reply(owner, cust, data) {
   }
   const fa = data.followup_at;
   const fu = await db.get_setting(owner, "followup");
-  if (fu.enabled && fu.promised.enabled) {
+  if (fu.enabled && fu.promised.enabled && data.stop_followups !== true) {
     let ts = null;
     if (truthy(fa)) ts = _parseLocal(String(fa).slice(0, 16), await tz_of(owner));
     if (!ts || ts <= db.now() + 60) { // AI gave nothing usable -> read the customer's words ourselves
@@ -663,6 +705,7 @@ export async function schedule_idle(owner, cust) {
   const c = await db.one("SELECT * FROM customers WHERE id=?", [cust.id]);
   if (!c || c.status === "customer" || !c.ai_enabled || c.followup_off) return;
   if (await db.one("SELECT id FROM jobs WHERE customer_id=? AND kind='promised' AND status='pending'", [c.id])) return; // customer named a time
+  if (await will_call(c.id)) return stop_followups(c.id, "Auto: customer will call / talk by phone"); // never chase them
   if (c.fu_stage === "revive") return schedule_revive(owner, c, fu);
   if (c.fu_stage === "stopped" || !fu.idle.enabled || c.followup_count >= parseInt(fu.idle.max_count, 10)) return;
   if (c.followup_done || (await wants_quiet(c.id))) return; // answered a follow-up / asked not to be disturbed
@@ -688,6 +731,35 @@ export async function schedule_revive(owner, c, fu) {
 
 const QUIET_RE = new RegExp("(disturb|ডিস্টার্ব|বিরক্ত|মেসেজ\\s*(দিবেন|দিও|করবেন)\\s*না|message\\s*(dibe|korben|korio)\\s*na|stop\\s*(messag|text)|don'?t\\s*(message|text)|" +
   "দরকার\\s*হলে\\s*(আমিই|আমি)?\\s*(জানাব|জানাবো)|এত\\s*বারবার|বারবার\\s*মেসেজ|unsubscribe)", "iu");
+
+export const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u{1F000}-\u{1F2FF}\uFE0F\u200D]+/gu;
+
+/** Safety net against the 'AI look': drop emoji unless the customer used one in their last message (then keep at most one). */
+export async function humanize(text, cust_id = null) {
+  const t = text || "";
+  if (!new RegExp(EMOJI_RE.source, "u").test(t)) return t;
+  let keep = false;
+  if (cust_id) {
+    const last = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust_id]);
+    keep = !!(last && new RegExp(EMOJI_RE.source, "u").test(last.text || ""));
+  }
+  let found = false;
+  const out = t.replace(EMOJI_RE, (m) => { if (keep && !found) { found = true; return m; } return ""; });
+  return out.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+\n/g, "\n").trim();
+}
+
+export const CALL_RE = new RegExp("((কল|ফোন|ফোনে|কলে|call|phone|fone)[^\\n]{0,18}(কথা|kotha|কনফার্ম|confirm|জানাব|জানাবো|janabo|জানিয়ে|korbo|করব|করবো|দিব|দিবো|dibo))|" +
+  "(কথা\\s*বলে|kotha\\s*bole)[^\\n]{0,20}(অর্ডার|order|কনফার্ম|confirm)", "iu");
+export const JUDGE_RULES = "Answer STOP when: the customer will call / phone / visit / talk to us directly (we must not chase them); " +
+  "they clearly refused / not interested / no need; they bought elsewhere or the order is already placed; they were rude or asked not to be disturbed; " +
+  "or the chat ended naturally with nothing left to sell (e.g. 'ok thanks').\n" +
+  "Answer SEND only when they showed real buying interest (asked price, size, delivery, stock, discount) and then went silent, or left a question / step unfinished " +
+  "and a short reminder would genuinely help. When in doubt, STOP: an unwanted nudge annoys the customer.\n";
+
+export async function will_call(cust_id) {
+  const rows = await db.q("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 3", [cust_id]);
+  return rows.some((r) => CALL_RE.test(r.text || ""));
+}
 
 export async function wants_quiet(cust_id) {
   const rows = await db.q("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 5", [cust_id]);
@@ -716,24 +788,42 @@ export async function process_followup(job) {
   if (!cfg.enabled || cust.last_customer_msg_at > job.created_at) return;
   if (kind === "idle" && (cust.status === "customer" || cust.followup_done || (await wants_quiet(cust.id)))) return;
   if (!(await db.get_setting(owner, "bot")).platforms[cust.platform]) return;
+  if (kind === "idle" && (await will_call(cust.id))) return stop_followups(cust.id, "Auto: customer will call / talk by phone");
   const when = await in_window(owner, db.now(), fu);
   if (when > db.now() + 30 && kind === "idle") { await addJob(owner, kind, cust.id, when, job.created_at); return; }
   try {
     let text;
-    if (cfg.mode === "fixed") text = await render_vars(cfg.text, cust, owner);
-    else {
+    if (cfg.mode === "fixed") {
+      text = await render_vars(cfg.text, cust, owner);
+      if (kind === "idle") { // even a fixed text is only sent if the chat still calls for it
+        const last_in = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust.id]);
+        const jsys = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + `\n## Conversation so far\nCustomer's last message: ${(last_in && last_in.text) || "(media)"}\n` +
+          "\n## Task\nThe customer has gone quiet. Decide whether a reminder is still right.\n" + JUDGE_RULES +
+          "OUTPUT FORMAT (exactly one line): STOP: <short reason in English>  or  SEND";
+        const jt = await build_turns(cust, [], 14);
+        if (!jt.length || jt[jt.length - 1].role === "assistant") jt.push({ role: "user", text: "(customer has been silent — decide now)", media: [] });
+        const jout = await gen(owner, jsys, jt, { kind: "followup", customer_id: cust.id, max_tokens: 120 });
+        const [jact, jval] = _parse_revive(jout);
+        if (jact === "stop") return stop_followups(cust.id, "AI: " + jval);
+      }
+    } else {
       const last_in = await db.one("SELECT text,type FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust.id]);
       const last_out = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
       const ctx = `\n## Conversation so far\nCustomer's last message: ${(last_in && last_in.text) || "(media)"}\n` +
         `Our last message: ${(last_out && last_out.text) || "-"}\nInterested in: ${cust.interest || "unknown"}\n` +
         `This is follow-up number ${cust.followup_count + 1}.`;
-      const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" + cfg.prompt +
-        "\nWrite ONLY the message text (no JSON, no quotes), in the customer's language, ONE or at most two short sentences, like a polite human salesperson. " +
-        "It MUST continue exactly from the conversation above (mention what they were looking at, do not greet again, do not repeat what we already said, " +
-        "do not ask for order details). If the customer already said no / not interested / do not disturb, output exactly: SKIP";
+      const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" +
+        "The customer has gone quiet. First read the whole chat and decide whether a follow-up is still right.\n" + JUDGE_RULES +
+        "OUTPUT FORMAT (exactly one line):\nSTOP: <short reason in English>\nor\nSEND: <the message>\n" + cfg.prompt +
+        "\nThe message: customer's language, ONE or at most two short sentences, like a real person typing, no emoji. " +
+        "It MUST continue exactly from the chat (mention what they were looking at, do not greet again, do not repeat what we already said, " +
+        "do not ask for order details).";
       const turns = await build_turns(cust, [], 14);
-      if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(customer has been silent — write the follow-up now)", media: [] });
-      text = stripQ(await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 }));
+      if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(customer has been silent — decide now)", media: [] });
+      const out = await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 });
+      const [act, val] = _parse_revive(out);
+      if (act === "stop") return stop_followups(cust.id, "AI: " + val);
+      text = await humanize(val, cust.id);
     }
     if (!text || text.trim().toUpperCase() === "SKIP") { await db.run("UPDATE customers SET followup_done=1 WHERE id=?", [cust.id]); return; }
     await db.run("UPDATE customers SET followup_count=followup_count+1 WHERE id=?", [cust.id]);
@@ -760,6 +850,7 @@ export async function process_revive(job, cust, fu) {
   if (cust.last_customer_msg_at > job.created_at) return; // they wrote again -> new cycle starts after our next reply
   if (cust.revive_count >= parseInt(rv.max_count, 10) || cust.revive_total >= parseInt(rv.max_total, 10)) return;
   if (await wants_quiet(cust.id)) return stop_followups(cust.id, "Customer asked not to be disturbed");
+  if (await will_call(cust.id)) return stop_followups(cust.id, "Auto: customer will call / talk by phone");
   if (!(await db.get_setting(owner, "bot")).platforms[cust.platform]) return;
   const when = await in_window(owner, db.now(), fu);
   if (when > db.now() + 30) { await addJob(owner, "revive", cust.id, when, job.created_at); return; }
@@ -780,14 +871,14 @@ export async function process_revive(job, cust, fu) {
         "or left a question or step unfinished.\n" +
         "OUTPUT FORMAT (exactly one line):\n" +
         (write ? "STOP: <short reason in English>\nor\nSEND: <the message>\n" + (rv.prompt || "") +
-          "\nThe message: customer's language, ONE or two short sentences, human and polite, continue exactly from the chat, do not greet again, do not repeat earlier lines."
+          "\nThe message: customer's language, ONE or two short sentences, human and polite, no emoji, continue exactly from the chat, do not greet again, do not repeat earlier lines."
           : "STOP: <short reason in English>\nor\nSEND");
       const turns = await build_turns(cust, [], 14);
       if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(customer has been silent — decide now)", media: [] });
       const out = await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 });
       const [act, val] = _parse_revive(out);
-      if (act === "stop") return stop_followups(cust.id, val);
-      text = write ? val : "";
+      if (act === "stop") return stop_followups(cust.id, "AI: " + val);
+      text = write ? await humanize(val, cust.id) : "";
     }
     if (rv.mode === "fixed" || !text) text = await render_vars(rv.text || "", cust, owner);
     if (!text.trim()) return;
@@ -829,11 +920,11 @@ export async function process_post_order(job, cust, fu) {
       const ctx = `\n## Order that was delivered\nOrder ${order.order_no}: ${items || "products"} — total ${order.total}\nStatus: ${order.status}\n` +
         `Order date: ${fmt(order.created_at, tz, "%d %b %Y")}`;
       const system = (await build_system(owner, cust)).split("## OUTPUT FORMAT")[0] + ctx + "\n## Task\n" + ao.prompt +
-        "\nWrite ONLY the message text (no JSON, no quotes), in the customer's language, ONE or at most two short sentences, like a polite human salesperson. " +
+        "\nWrite ONLY the message text (no JSON, no quotes), in the customer's language, ONE or at most two short sentences, like a polite human salesperson, no emoji. " +
         "Do not greet with a long intro, do not ask for order details. If the customer was unhappy earlier or asked not to be disturbed, output exactly: SKIP";
       const turns = await build_turns(cust, [], 14);
       if (!turns.length || turns[turns.length - 1].role === "assistant") turns.push({ role: "user", text: "(write the after-purchase follow-up now)", media: [] });
-      text = stripQ(await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 }));
+      text = await humanize(stripQ(await gen(owner, system, turns, { kind: "followup", customer_id: cust.id, max_tokens: 300 })), cust.id);
     }
     if (!text || text.trim().toUpperCase() === "SKIP") return;
     await send_out(owner, cust, "text", text, null, "followup");

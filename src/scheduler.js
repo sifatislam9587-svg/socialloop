@@ -3,6 +3,7 @@ import * as db from "./lib/db.js";
 import * as security from "./lib/security.js";
 import { background, sleep } from "./lib/runtime.js";
 import * as engine from "./engine.js";
+import * as channels from "./channels.js";
 
 async function _claim_due(limit) {
   const rows = await db.q("SELECT * FROM jobs WHERE status='pending' AND run_at<=? ORDER BY run_at LIMIT ?", [db.now(), limit]);
@@ -46,5 +47,10 @@ export async function tick() {
     await db.run("DELETE FROM jobs WHERE status IN ('done','cancelled','failed') AND created_at<?", [db.now() - 3 * 86400]);
     await db.run("UPDATE jobs SET status='pending' WHERE status='running' AND run_at<?", [db.now() - 600]);
   } catch (e) { try { await db.log(0, "error", "scheduler", "Worker loop error", String(e && e.message || e)); } catch { /* ignore */ } }
+  if (db.now() - _last_ig > 6 * 3600) {
+    _last_ig = db.now();
+    try { await channels.refresh_ig_tokens(); } catch { /* ignore */ }
+  }
   await run_due(5);
 }
+let _last_ig = 0;

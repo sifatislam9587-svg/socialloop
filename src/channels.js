@@ -118,13 +118,13 @@ export async function send(conn, customer, mtype, text = "", media_rel = null) {
     for (const [mt, tag] of modes) {
       body = { recipient: { id: to }, messaging_type: mt, message: msg };
       if (tag) body.tag = tag;
-      try { j = await graph("POST", `${base}/messages`, token, null, body); break; }
+      try { j = await graph("POST", _gp(conn, `${base}/messages`), token, null, body); break; }
       catch (e) { if (!(e instanceof ChannelError)) throw e; last = e; }
     }
     if (j === null) throw new ChannelError((age > 86000 ? "Outside Meta's 24-hour messaging window — " : "") + String(last.message));
     const mid = j.message_id ?? "";
     if (mtype !== "text" && text) {
-      await graph("POST", `${base}/messages`, token, null, { recipient: { id: to }, messaging_type: body.messaging_type, ...(body.tag ? { tag: body.tag } : {}), message: { text: cut(text, 1990) } });
+      await graph("POST", _gp(conn, `${base}/messages`), token, null, { recipient: { id: to }, messaging_type: body.messaging_type, ...(body.tag ? { tag: body.tag } : {}), message: { text: cut(text, 1990) } });
     }
     return mid;
   }
@@ -153,7 +153,7 @@ export async function presence(conn, customer, action, last_mid = null) {
     if (plat === "facebook" || plat === "instagram") {
       const act = { seen: "mark_seen", typing_on: "typing_on", typing_off: "typing_off" }[action];
       if (!act) throw new Error("bad action");
-      await graph("POST", "me/messages", token, null, { recipient: { id: to }, sender_action: act });
+      await graph("POST", _gp(conn, "me/messages"), token, null, { recipient: { id: to }, sender_action: act });
     } else if (plat === "whatsapp" && last_mid && (action === "seen" || action === "typing_on")) {
       const body = { messaging_product: "whatsapp", status: "read", message_id: last_mid };
       if (action === "typing_on") body.typing_indicator = { type: "text" };
@@ -177,7 +177,7 @@ export async function fetch_profile(conn, user_id) {
       return [`${j.first_name ?? ""} ${j.last_name ?? ""}`.trim() || null, j.profile_pic ?? null];
     }
     if (plat === "instagram") {
-      const j = await graph("GET", user_id, token, { fields: "name,username,profile_pic" });
+      const j = await graph("GET", _gp(conn, user_id), token, { fields: "name,username,profile_pic" });
       return [j.name || j.username || null, j.profile_pic ?? null];
     }
   } catch (e) {
@@ -214,31 +214,85 @@ export async function download_wa_media(conn, media_id) {
 export async function comment_reply(conn, comment_id, text) {
   const tok = await conn_token(conn);
   if (conn.platform === "facebook") return graph("POST", `${comment_id}/comments`, tok, null, null, { message: text });
-  return graph("POST", `${comment_id}/replies`, tok, null, null, { message: text });
+  return graph("POST", _gp(conn, `${comment_id}/replies`), tok, null, null, { message: text });
 }
 
 export async function comment_private_reply(conn, comment_id, text) {
   const tok = await conn_token(conn);
   const base = conn.platform === "facebook" ? "me" : conn.external_id;
-  return graph("POST", `${base}/messages`, tok, null, { recipient: { comment_id }, message: { text: cut(text, 1990) } });
+  return graph("POST", _gp(conn, `${base}/messages`), tok, null, { recipient: { comment_id }, message: { text: cut(text, 1990) } });
 }
 
 export async function comment_hide(conn, comment_id) {
   const tok = await conn_token(conn);
   if (conn.platform === "facebook") return graph("POST", comment_id, tok, null, null, { is_hidden: "true" });
-  return graph("POST", comment_id, tok, null, null, { hide: "true" });
+  return graph("POST", _gp(conn, comment_id), tok, null, null, { hide: "true" });
 }
 
 export async function comment_delete(conn, comment_id) {
-  return graph("DELETE", comment_id, await conn_token(conn));
+  return graph("DELETE", _gp(conn, comment_id), await conn_token(conn));
 }
 
 // ---------------------------------------------------------------- OAuth (one-click connect)
-export const META_SCOPES = [
-  "pages_show_list", "pages_messaging", "pages_manage_metadata", "pages_read_engagement",
-  "pages_manage_engagement", "pages_read_user_content", "instagram_basic",
-  "instagram_manage_messages", "instagram_manage_comments", "business_management",
-  "whatsapp_business_management", "whatsapp_business_messaging"].join(",");
+export const META_SCOPES_BY = {
+  facebook: ["pages_show_list", "pages_messaging", "pages_manage_metadata", "pages_read_engagement", "pages_manage_engagement", "pages_read_user_content"],
+  instagram: ["pages_show_list", "pages_manage_metadata", "pages_read_engagement", "pages_messaging", "instagram_basic", "instagram_manage_messages", "instagram_manage_comments"],
+  whatsapp: ["business_management", "whatsapp_business_management", "whatsapp_business_messaging"],
+};
+export const META_SCOPES = [...new Set(Object.values(META_SCOPES_BY).flat())].sort().join(",");
+/** Ask Meta only for the permissions the chosen button needs (fewer scary prompts, fewer App-Review items) */
+export const meta_scopes = (target) => (META_SCOPES_BY[target] || []).join(",") || META_SCOPES;
+
+// ---------------------------------------------------------------- Instagram Login (no Facebook Page needed)
+export const ig_graph = () => `https://graph.instagram.com/${(_gv(), GRAPH_VER)}`;
+export const IG_SCOPES = "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments";
+export function is_ig_login(conn) {
+  try { return !!((db.jl(conn.extra, {}) || {}).ig_login); } catch { return false; }
+}
+/** Graph path for this connection: graph.instagram.com for Instagram-Login accounts, graph.facebook.com otherwise. */
+export function _gp(conn, path) { return is_ig_login(conn) ? `${ig_graph()}/${String(path).replace(/^\/+/, "")}` : path; }
+export async function ig_app() {
+  const s = (await db.get_setting(0, "platform", {})) || {};
+  return [s.ig_app_id ?? "", await security.dec(s.ig_app_secret_enc ?? "")];
+}
+export async function wa_config_id() { return ((await db.get_setting(0, "platform", {})) || {}).wa_config_id ?? ""; }
+
+/** code -> long-lived Instagram token. Returns [token, user_id]. */
+export async function ig_exchange_code(code, redirect_uri) {
+  const [app_id, secret] = await ig_app();
+  let r, j;
+  try {
+    r = await fetchT("https://api.instagram.com/oauth/access_token", { method: "POST",
+      body: new URLSearchParams({ client_id: app_id, client_secret: secret, grant_type: "authorization_code", redirect_uri, code }) }, 40);
+    j = await r.json();
+  } catch (e) { throw new ChannelError("Could not reach Instagram: " + String((e && e.message) || e).slice(0, 120)); }
+  if (Array.isArray(j.data) && j.data.length) j = j.data[0];
+  if (r.status >= 300 || !j.access_token) throw new ChannelError(j.error_message || (j.error || {}).message || JSON.stringify(j).slice(0, 250));
+  let tok = j.access_token; const uid = String(j.user_id ?? "");
+  try {
+    const l = await graph("GET", "https://graph.instagram.com/access_token", null, { grant_type: "ig_exchange_token", client_secret: secret, access_token: tok });
+    tok = l.access_token || tok;
+  } catch (e) { if (!(e instanceof ChannelError)) throw e; await db.log(0, "warn", "connect", "Instagram long-lived token exchange failed (using short token)", e.message); }
+  return [tok, uid];
+}
+export async function ig_subscribe(token) {
+  for (const fields of ["messages,messaging_postbacks,messaging_seen,message_reactions,comments", "messages,messaging_postbacks,comments", "messages"]) {
+    try { await graph("POST", `${ig_graph()}/me/subscribed_apps`, token, null, null, { subscribed_fields: fields }); return true; }
+    catch (e) { if (!(e instanceof ChannelError)) throw e; }
+  }
+  return false;
+}
+/** Instagram-Login tokens live 60 days; refresh those older than 25 days (called from the cron tick). */
+export async function refresh_ig_tokens() {
+  for (const c of await db.q("SELECT * FROM connections WHERE platform='instagram' AND status='active'")) {
+    const ex = db.jl(c.extra, {}) || {};
+    if (!ex.ig_login || db.now() - (ex.token_at || 0) < 25 * 86400) continue;
+    try {
+      const j = await graph("GET", "https://graph.instagram.com/refresh_access_token", null, { grant_type: "ig_refresh_token", access_token: await conn_token(c) });
+      if (j.access_token) { ex.token_at = db.now(); await db.run("UPDATE connections SET token_enc=?, extra=? WHERE id=?", [await security.enc(j.access_token), db.jd(ex), c.id]); }
+    } catch (e) { if (!(e instanceof ChannelError)) throw e; await db.log(c.owner_id, "warn", "connect", `Could not refresh Instagram token for ${c.name}`, e.message); }
+  }
+}
 
 /** -> [app_id, app_secret] */
 export async function meta_app() {

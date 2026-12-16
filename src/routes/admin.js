@@ -284,7 +284,7 @@ async function _platform_public() {
   const p = (await db.get_setting(0, "platform", {})) || {}, pa = (await db.get_setting(0, "platform_ai", {})) || {};
   return {
     app_name: p.app_name ?? "Social Loop", signup_open: p.signup_open ?? true, public_url: p.public_url ?? "",
-    meta_app_id: p.meta_app_id ?? "", meta_app_secret: p.meta_app_secret_enc ? MASK : "", meta_verify_token: p.meta_verify_token ?? "",
+    meta_app_id: p.meta_app_id ?? "", ig_app_id: p.ig_app_id ?? "", ig_app_secret: p.ig_app_secret_enc ? MASK : "", wa_config_id: p.wa_config_id ?? "", meta_app_secret: p.meta_app_secret_enc ? MASK : "", meta_verify_token: p.meta_verify_token ?? "",
     google_client_id: p.google_client_id ?? "", google_client_secret: p.google_client_secret_enc ? MASK : "",
     bkash_number: p.bkash_number ?? "", nagad_number: p.nagad_number ?? "", pay_note: p.pay_note ?? "",
     month_discounts: truthy(p.month_discounts) ? p.month_discounts : { "3": 5, "6": 10, "12": 20 },
@@ -299,7 +299,7 @@ get("/api/admin/platform", async () => ({ settings: await _platform_public(), ca
 put("/api/admin/platform", async (c) => {
   const d = await c.body();
   const p = (await db.get_setting(0, "platform", {})) || {};
-  for (const k of ["app_name", "public_url", "meta_app_id", "meta_verify_token", "google_client_id", "bkash_number", "nagad_number", "pay_note", "smtp_host", "smtp_user", "smtp_from"])
+  for (const k of ["app_name", "public_url", "meta_app_id", "ig_app_id", "wa_config_id", "meta_verify_token", "google_client_id", "bkash_number", "nagad_number", "pay_note", "smtp_host", "smtp_user", "smtp_from"])
     if (k in d) p[k] = String(d[k] || "").trim();
   if ("public_url" in p) p.public_url = p.public_url.replace(/\/+$/, "");
   if ("smtp_port" in d) p.smtp_port = toInt(d.smtp_port || 587, 587);
@@ -309,7 +309,7 @@ put("/api/admin/platform", async (c) => {
     for (const [k, v] of Object.entries(d.month_discounts)) if (/^\d+$/.test(String(k))) md[String(parseInt(k, 10))] = toNum(v);
     p.month_discounts = md;
   }
-  for (const [plain, enc] of [["meta_app_secret", "meta_app_secret_enc"], ["google_client_secret", "google_client_secret_enc"], ["smtp_pass", "smtp_pass_enc"]]) {
+  for (const [plain, enc] of [["meta_app_secret", "meta_app_secret_enc"], ["ig_app_secret", "ig_app_secret_enc"], ["google_client_secret", "google_client_secret_enc"], ["smtp_pass", "smtp_pass_enc"]]) {
     const v = d[plain];
     if (v !== undefined && v !== null && v !== MASK) p[enc] = String(v).trim() ? await security.enc(String(v).trim()) : "";
   }

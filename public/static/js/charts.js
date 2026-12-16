@@ -3,7 +3,7 @@
   const SL = window.SL, C = (SL.charts = {});
   const NS = 'http://www.w3.org/2000/svg';
   let uid = 0;
-  const PAL = ['#ff7a00', '#ffc23d', '#111114', '#c5c9d3', '#ff4d1a', '#7c3aed'];
+  const PAL = ['#4f6ef7', '#93c5fd', '#1e3a8a', '#cbd5e1', '#64748b', '#38bdf8'];
   C.palette = PAL;
 
   // Catmull-Rom → cubic Bézier smooth path
@@ -18,7 +18,7 @@
   }
   const nice = (max) => { if (max <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(max))); const n = max / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; };
 
-  C.spark = (vals, color = '#ff7a00', w = 140, h = 60) => {
+  C.spark = (vals, color = '#4f6ef7', w = 140, h = 60) => {
     vals = vals && vals.length > 1 ? vals : [0, 0];
     vals = vals.map((v, i, a) => { const w2 = [a[i - 1], v, a[i + 1]].filter((x) => x != null); return w2.reduce((x, y) => x + y, 0) / w2.length; });
     const id = 'sp' + ++uid, max = Math.max(...vals, 1), min = Math.min(...vals), rng = max - min || 1;
@@ -43,7 +43,7 @@
         (s.fill === false ? '' : `<path d="${d} L${X(n - 1)},${H - padB} L${X(0)},${H - padB} Z" fill="url(#${id}${si})" style="animation:areaIn 1.3s both"/>`) +
         `<path d="${d}" fill="none" stroke="${col}" stroke-width="${s.w || 3}" stroke-linecap="round" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" style="animation:drawLine 1.5s var(--ease) forwards"/>`;
     });
-    host.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${xl}${paths}<line class="cl" y1="${padT}" y2="${H - padB}" stroke="#ff7a00" stroke-width="1.4" stroke-dasharray="4 4" opacity="0"/><g class="dots"></g><rect class="hit" x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg><div class="ctip"></div></div>`;
+    host.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${xl}${paths}<line class="cl" y1="${padT}" y2="${H - padB}" stroke="#4f6ef7" stroke-width="1.4" stroke-dasharray="4 4" opacity="0"/><g class="dots"></g><rect class="hit" x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg><div class="ctip"></div></div>`;
     const svg = host.querySelector('svg'), tip = host.querySelector('.ctip'), cl = svg.querySelector('.cl'), dots = svg.querySelector('.dots');
     const move = (e) => {
       const r = svg.getBoundingClientRect(), px = ((e.touches ? e.touches[0].clientX : e.clientX) - r.left) * (W / r.width);
@@ -85,7 +85,7 @@
       const x = pad + (i + 0.5) * ((W - pad * 2) / vals.length), h = (v / max) * (H - 36), y = H - 22 - h;
       b += `<rect class="bar" data-i="${i}" x="${x - bw / 2}" y="${y}" width="${bw}" height="${Math.max(h, 2)}" rx="${Math.min(8, bw / 2)}" fill="url(#${id})" style="transform-origin:${x}px ${H - 22}px;animation:barUp .8s ${i * 0.03}s var(--ease) both"/>` + (i % step === 0 ? `<text x="${x}" y="${H - 5}" text-anchor="middle" font-size="10.5" fill="#9aa1ae" font-weight="600">${labels[i]}</text>` : '');
     });
-    host.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" height="${H}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb21e"/><stop offset="1" stop-color="#ff5a14"/></linearGradient></defs><line x1="${pad}" x2="${W - pad}" y1="${H - 22}" y2="${H - 22}" stroke="#eef0f4"/>${b}</svg><div class="ctip"></div></div>`;
+    host.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" height="${H}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#ff5a14"/></linearGradient></defs><line x1="${pad}" x2="${W - pad}" y1="${H - 22}" y2="${H - 22}" stroke="#eef0f4"/>${b}</svg><div class="ctip"></div></div>`;
     const tip = host.querySelector('.ctip'), svg = host.querySelector('svg');
     host.querySelectorAll('.bar').forEach((r) => {
       r.onmouseenter = () => { const i = +r.dataset.i, bb = r.getBoundingClientRect(), hb = svg.getBoundingClientRect(); tip.innerHTML = `<small>${(o.tipLabels || labels)[i]}</small>${fmt(vals[i])}`; tip.style.left = bb.left - hb.left + bb.width / 2 + 'px'; tip.style.top = bb.top - hb.top + 'px'; tip.style.opacity = 1; };
