@@ -1,0 +1,71 @@
+// End-to-end: Messenger voice message -> stored -> Gemini gets the audio -> reply sent. Stubbed network, real engine + D1 shim.
+import { openD1 } from "./d1shim.mjs";
+import fs from "node:fs";
+import worker from "../src/index.js";
+import * as db from "../src/lib/db.js";
+import * as sec from "../src/lib/security.js";
+import assert from "node:assert";
+const f = "/tmp/cards-test.db"; try { fs.unlinkSync(f); } catch {}
+const env = { DB: openD1(f, new URL("../schema.sql", import.meta.url).pathname), SECRET_KEY: "k", ADMIN_PASSWORD: "adminpass1", PBKDF2_ITER: "1000", PUBLIC_URL: "https://t.example" };
+const pend = new Set(); const ctx = { waitUntil: (p) => { pend.add(p); p.finally(() => pend.delete(p)); } };
+const idle = async () => { while (pend.size) await Promise.allSettled([...pend]); };
+const calls = []; let AIOUT = {};
+const audio = new Uint8Array(40000).map((_, i) => (i * 7) & 255); audio.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+globalThis.fetch = async (url, o = {}) => {
+  url = String(url); calls.push([url, o]);
+  if (url.includes("cdn.fb/voice")) return new Response(audio, { headers: { "content-type": "audio/mp4" } });
+  if (url.includes("generateContent")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AIOUT) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
+  if (url.includes("graph.facebook.com")) return new Response(JSON.stringify({ message_id: "mid.out1", first_name: "Rahim", last_name: "K" }), { status: 200 });
+  return new Response("{}", { status: 200 });
+};
+const req = (u, o) => worker.fetch(new Request("https://t.example" + u, o), env, ctx);
+await req("/api/health"); await idle();
+// owner + paid plan + gemini connection + FB connection
+const uid = await db.run("INSERT INTO users(name,email,pw_hash,role,plan_id,plan_expires,created_at) VALUES(?,?,?,?,?,?,?)", ["T", "t@t.t", "x", "user", 3, db.now() + 99999, db.now()]);
+await db.run("INSERT INTO ai_connections(owner_id,provider,model,key_enc,is_active,created_at) VALUES(?,?,?,?,?,?)", [uid, "gemini", "gemini-3.5-flash", await sec.enc("AIzaTESTKEY"), 1, db.now()]);
+const cid = await db.run("INSERT INTO connections(owner_id,platform,external_id,name,token_enc,status,created_at) VALUES(?,?,?,?,?,?,?)", [uid, "facebook", "PAGE1", "Pg", await sec.enc("tok"), "active", db.now()]);
+
+const bot = await db.get_setting(uid, "bot"); bot.delays = { text: 0, image: 0, audio: 0, video: 0 }; await db.set_setting(uid, "bot", bot);
+await db.run("INSERT INTO products(owner_id,name,price,sku,images,active,created_at) VALUES(?,?,?,?,?,1,?)", [uid, "Honey", 500, "423", JSON.stringify(["p/h.jpg"]), db.now()]);
+await db.run("INSERT INTO products(owner_id,name,price,sku,images,active,created_at) VALUES(?,?,?,?,?,1,?)", [uid, "Nuts", 300, "11", "[]", db.now()]);
+const rt = await import("../src/lib/runtime.js");
+const eng = await import("../src/engine.js");
+const conn = await db.one("SELECT * FROM connections WHERE id=?", [cid]);
+const fbBodies = () => calls.filter((c) => c[0].includes("/messages")).map((c) => JSON.parse(c[1].body));
+const run = async (fn) => rt.als.run({ ctx }, async () => { rt.setEnv(env); db.bind(env.DB); await fn(); await idle(); });
+// 1) quick replies
+AIOUT = { reply: "মধু আর নাটস আছে, কোনটা দেখবেন?", quick_replies: ["মধু", "নাটস/ড্রাই ফ্রুটস", "মধু"] };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a1", type: "text", text: "কি কি প্রোডাক্ট আছে" }));
+let b = fbBodies(); const q = b.find((x) => x.message && x.message.quick_replies);
+assert(q && q.message.quick_replies.length === 2, "quick replies missing/dup " + JSON.stringify(b));
+console.log("quick replies ok");
+// 2) carousel
+calls.length = 0; AIOUT = { reply: "এগুলো দেখুন", show_products: [1, 2] };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a2", type: "text", text: "সব প্রোডাক্ট দেখান" }));
+b = fbBodies(); const car = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
+assert(car, "no carousel " + JSON.stringify(b));
+const els = car.message.attachment.payload.elements; assert(els.length === 2);
+assert(els[0].buttons.length === 2 && els[0].buttons[0].payload.startsWith("BUY:"), "buttons");
+assert(/৳500/.test(els[0].subtitle) && /423/.test(els[0].subtitle), els[0].subtitle);
+console.log("carousel ok:", els[0].title, "|", els[0].subtitle);
+// 3) postback button -> becomes a message
+calls.length = 0; AIOUT = { reply: "কত পিস লাগবে?" };
+const pb = { object: "page", entry: [{ id: "PAGE1", messaging: [{ sender: { id: "U1" }, recipient: { id: "PAGE1" }, timestamp: Date.now(), postback: { payload: "BUY:1", title: "এটি নিতে চাই" } }] }] };
+await run(async () => { await req("/webhook/meta", { method: "POST", body: JSON.stringify(pb), headers: { "content-type": "application/json" } }); });
+const inb = await db.q("SELECT text FROM messages WHERE direction='in' ORDER BY id DESC LIMIT 1");
+console.log("postback ->", inb[0] && inb[0].text); assert(inb[0] && /Honey/.test(inb[0].text), "postback not converted");
+// 4) order + link + card + public page
+calls.length = 0;
+AIOUT = { reply: "আপনার অর্ডার গ্রহণ করা হয়েছে", order: { items: [{ product: "Honey", qty: 2, price: 500 }], name: "Rahim", phone: "01711111111", address: "Dhaka", delivery_charge: 60 } };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4", type: "text", text: "ok confirm" }));
+b = fbBodies(); const linkMsg = b.find((x) => x.message && x.message.text && /\/o\//.test(x.message.text));
+assert(linkMsg, "no order link " + JSON.stringify(b.map((x) => x.message)));
+const link = linkMsg.message.text.match(/https?:\/\/\S+/)[0]; console.log("link:", link);
+const oc = b.find((x) => x.message && x.message.attachment && /অর্ডার/.test(x.message.attachment.payload.elements[0].title));
+assert(oc && oc.message.attachment.payload.elements[0].buttons[0].type === "web_url", "order card missing");
+console.log("order card ok:", oc.message.attachment.payload.elements[0].subtitle);
+const pg = await worker.fetch(new Request(link), env, ctx); const html = await pg.text();
+assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "order page " + pg.status);
+const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");
+console.log("order page ok, bad ref", bad.status);
+process.exit(0);

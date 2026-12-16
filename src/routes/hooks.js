@@ -126,6 +126,17 @@ async function _receipt(conn, ev) {
 
 async function _messaging(conn, plat, ev) {
   if (ev.read || ev.delivery) { await _receipt(conn, ev); return; }
+  if (ev.postback && !ev.message) { // a button on a product card was tapped -> treat it like the customer typed it
+    const pb = ev.postback, payload = String(pb.payload || "");
+    const mm = /^(BUY|INFO):(\d+)$/.exec(payload);
+    let txt = String(pb.title || "");
+    if (mm) {
+      const p = await db.one("SELECT name FROM products WHERE id=?", [parseInt(mm[2], 10)]);
+      if (p) txt = mm[1] === "BUY" ? `${p.name} নিতে চাই` : `${p.name} সম্পর্কে বিস্তারিত জানতে চাই`;
+    }
+    if (txt) await engine.on_inbound(conn, plat, String((ev.sender || {}).id), { mid: pb.mid || `pb_${(ev.sender || {}).id}_${ev.timestamp}`, type: "text", text: txt, media: null, reply_to: null });
+    return;
+  }
   const m = ev.message;
   if (!m || m.is_deleted) return;
   const sender = String((ev.sender || {}).id), recipient = String((ev.recipient || {}).id);

@@ -9,57 +9,58 @@
 <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/css/app.css">
 <style>
-body{overflow:hidden;background:#eef0ff}
-.legal{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px;font-size:12.5px;color:#8a90ad}
-.legal a{color:#6b73a0;text-decoration:none}.legal a:hover{color:#4f6ef7;text-decoration:underline}
-.legal.copy{margin-top:6px;font-size:12px}
+:root{--pv:#7c3aed;--bl:#4f6ef7}
+body{overflow:hidden;background:#fff;color:#0f172a}
 .auth{height:100vh;height:100dvh;display:grid;grid-template-columns:1.05fr 1fr;position:relative}
-.hero{position:relative;overflow:hidden;padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;color:#fff;background:linear-gradient(135deg,#3b5bdb,#4f6ef7 55%,#2f4fd8)}
-.orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.85;animation:drift 14s ease-in-out infinite alternate}
-.orb.a{width:520px;height:520px;left:-140px;top:-120px;background:radial-gradient(circle,#4f6ef7,transparent 65%)}
-.orb.b{width:420px;height:420px;right:-100px;bottom:-60px;background:radial-gradient(circle,#94a3b8,transparent 65%);animation-duration:18s}
-.orb.c{width:300px;height:300px;left:38%;top:42%;background:radial-gradient(circle,#93c5fd88,transparent 65%);animation-duration:22s}
-@keyframes drift{to{transform:translate(70px,50px) scale(1.15)}}
-.grid-bg{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);background-size:44px 44px;mask-image:radial-gradient(ellipse at 40% 40%,#000 25%,transparent 75%)}
+.hero{position:relative;overflow:hidden;padding:48px 64px;display:flex;flex-direction:column;justify-content:space-between;color:#0f172a;background:linear-gradient(135deg,#eef2ff 0%,#e4e9ff 45%,#efe9ff 100%)}
+.orb{position:absolute;border-radius:50%;filter:blur(60px);opacity:.75;animation:drift 16s ease-in-out infinite alternate}
+.orb.a{width:480px;height:480px;left:-120px;top:-100px;background:radial-gradient(circle,#b9c8ff,transparent 68%)}
+.orb.b{width:440px;height:440px;right:-120px;bottom:-80px;background:radial-gradient(circle,#d4c2ff,transparent 68%);animation-duration:20s}
+.orb.c{width:300px;height:300px;left:40%;top:45%;background:radial-gradient(circle,#bfe3ff,transparent 68%);animation-duration:24s}
+@keyframes drift{to{transform:translate(60px,40px) scale(1.12)}}
 .hero>*{position:relative;z-index:2}
-.hero>.orb,.hero>.grid-bg{position:absolute;z-index:0}
-.hero>.chatdemo{position:absolute;z-index:2}
-.hero .brand{padding:0}.hero .brand b{font-size:23px}
-.hero h1{font-size:clamp(34px,4vw,56px);letter-spacing:-2px;line-height:1.05;font-weight:800;max-width:640px}
-.hero h1 .tw{background:linear-gradient(135deg,#93c5fd,#4f6ef7 55%,#94a3b8);-webkit-background-clip:text;background-clip:text;color:transparent;border-right:3px solid #4f6ef7;padding-right:4px;animation:caret 1s steps(1) infinite}
-@keyframes caret{50%{border-color:transparent}}
-.hero p.lead{color:#b2b5c1;font-size:17px;max-width:520px;margin-top:18px}
-.feats{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;max-width:560px;margin-top:34px}
-.feat{display:flex;gap:12px;align-items:center;padding:13px 15px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(14px);font-weight:600;font-size:13.5px;opacity:0;animation:fadeUp .7s var(--ease) forwards;transition:transform .3s var(--ease),background .3s}
-.feat:hover{transform:translateY(-3px);background:rgba(255,255,255,.1)}
-.feat i{width:34px;height:34px;border-radius:11px;background:var(--grad);display:grid;place-items:center;font-style:normal;flex:none}
-.chatdemo{position:absolute;right:46px;top:110px;width:300px;z-index:2;display:flex;flex-direction:column;gap:8px}
-.cm{padding:10px 14px;border-radius:16px;font-size:13px;max-width:240px;opacity:0;animation:cm 8s infinite}
-.cm.in{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.12);align-self:flex-start;border-bottom-left-radius:4px}
-.cm.out{background:var(--grad);align-self:flex-end;border-bottom-right-radius:4px}
-.cm:nth-child(1){animation-delay:.6s}.cm:nth-child(2){animation-delay:2s}.cm:nth-child(3){animation-delay:3.6s}
-@keyframes cm{0%{opacity:0;transform:translateY(12px)}6%,86%{opacity:1;transform:none}96%,100%{opacity:0}}
-.formside{background:#fff;display:flex;align-items:safe center;justify-content:center;overflow-y:auto;padding:36px;border-radius:36px 0 0 36px;margin-left:-36px;position:relative;z-index:3}
+.hero>.orb{position:absolute;z-index:0}
+.hero .brand{padding:0;display:flex;align-items:center;gap:12px}
+.hero .brand b{font-size:23px;color:#0f172a;display:block}
+.hero .brand small{color:#64748b;font-size:12.5px}
+.hero h1{font-size:clamp(34px,4.2vw,58px);letter-spacing:-1.8px;line-height:1.1;font-weight:800;color:#0f172a;max-width:640px}
+.hero h1 .tw{display:inline-block;padding-bottom:.12em;background:linear-gradient(90deg,#7c3aed,#4f6ef7);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+.hero p.lead{color:#475569;font-size:17px;line-height:1.6;max-width:520px;margin-top:20px}
+.feats{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;max-width:520px;margin-top:32px}
+.feat{display:flex;gap:12px;align-items:center;padding:13px 15px;border-radius:16px;background:rgba(255,255,255,.7);border:1px solid rgba(124,140,255,.25);backdrop-filter:blur(10px);font-weight:600;font-size:13.5px;color:#1e293b;transition:transform .3s,box-shadow .3s}
+.feat:hover{transform:translateY(-3px);box-shadow:0 14px 28px -18px rgba(79,110,247,.6)}
+.feat i{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#7c3aed,#4f6ef7);display:grid;place-items:center;font-style:normal;flex:none;font-size:16px}
+.formside{background:#fff;display:flex;align-items:safe center;justify-content:center;overflow-y:auto;padding:36px}
 .box{width:100%;max-width:410px;animation:pageIn .7s var(--ease)}
-.box h2{font-size:30px;letter-spacing:-1px;font-weight:800}.box>p{color:var(--muted);margin:4px 0 24px}
-.gbtn{width:100%;height:48px;border-radius:14px;border:1.5px solid var(--line2);background:#fff;font-weight:700;display:flex;gap:11px;align-items:center;justify-content:center;cursor:pointer;transition:all .25s var(--ease)}
+.box h2{font-size:30px;letter-spacing:-1px;font-weight:800;color:#0f172a}.box>p{color:#64748b;margin:4px 0 24px}
+.box .field label{color:#334155}
+.box .input{background:#fff;color:#0f172a;border:1.5px solid #e2e8f0}
+.box .input::placeholder{color:#94a3b8}
+.box .input:focus{border-color:#7c8cff;box-shadow:0 0 0 4px rgba(79,110,247,.14)}
+.gbtn{width:100%;height:48px;border-radius:14px;border:1.5px solid #e2e8f0;background:#fff;color:#0f172a;font-weight:700;display:flex;gap:11px;align-items:center;justify-content:center;cursor:pointer;transition:all .25s var(--ease)}
 .gbtn:hover{border-color:#a5b8ff;transform:translateY(-2px);box-shadow:0 12px 24px -14px rgba(79,110,247,.5)}
-.or{display:flex;align-items:center;gap:12px;color:var(--muted2);font-weight:600;font-size:12px;margin:18px 0}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
-.sw{text-align:center;margin-top:20px;color:var(--muted)}.sw a{color:var(--o2);font-weight:800;cursor:pointer}
-.err{background:var(--red-bg);color:#b42327;padding:10px 14px;border-radius:12px;font-weight:600;margin-bottom:14px;animation:shake .4s}
+.or{display:flex;align-items:center;gap:12px;color:#94a3b8;font-weight:600;font-size:12px;margin:18px 0}.or::before,.or::after{content:"";flex:1;height:1px;background:#e2e8f0}
+#go{height:48px;font-size:15px;border:0;color:#fff;font-weight:700;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#4f6ef7);box-shadow:0 12px 24px -12px rgba(99,102,241,.7)}
+#go:hover{filter:brightness(1.06);transform:translateY(-1px)}
+.sw{text-align:center;margin-top:20px;color:#64748b}.sw a{color:#6d4aff;font-weight:800;cursor:pointer}
+.sep{height:1px;background:#e2e8f0;margin:22px 0 14px}
+.legal{display:flex;gap:18px;justify-content:center;flex-wrap:wrap;font-size:12.5px}
+.legal a{color:#64748b;text-decoration:none}.legal a:hover{color:#4f6ef7;text-decoration:underline}
+.legal.copy{margin-top:8px;font-size:12px;color:#94a3b8}
+.err{background:#fef2f2;color:#b42327;padding:10px 14px;border-radius:12px;font-weight:600;margin-bottom:14px;animation:shake .4s}
 @keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
 .mobbrand{display:none}
-@media(max-height:760px){.hero{padding:30px 48px}.feats{display:none}.hero p.lead{font-size:15px;margin-top:12px}.chatdemo{display:none}}
-@media(max-width:960px){body{overflow:auto}.auth{height:auto;min-height:100vh}.auth{grid-template-columns:1fr}.hero{display:none}.formside{border-radius:0;margin:0;min-height:100vh}.mobbrand{display:flex;align-items:center;gap:10px;margin-bottom:26px}.mobbrand b{font-size:22px;font-weight:800}}
+@media(max-height:760px){.hero{padding:30px 56px}.feats{display:none}.hero p.lead{font-size:15px;margin-top:12px}}
+@media(max-width:960px){body{overflow:auto}.auth{height:auto;min-height:100vh;grid-template-columns:1fr}.hero{display:none}.formside{min-height:100vh}.mobbrand{display:flex;align-items:center;gap:10px;margin-bottom:26px}.mobbrand b{font-size:22px;font-weight:800;color:#0f172a}}
 </style>
 </head>
 <body>
 <div class="auth">
   <section class="hero">
-    <div class="orb a"></div><div class="orb b"></div><div class="orb c"></div><div class="grid-bg"></div>
+    <div class="orb a"></div><div class="orb b"></div><div class="orb c"></div>
     <div class="brand" id="hbrand"></div>
     <div>
-      <h1>One inbox. <br>AI that <span class="tw" id="tw"></span></h1>
+      <h1>One inbox. <br>AI that <span class="tw">never sleeps</span></h1>
       <p class="lead">Manage Messenger, Instagram and WhatsApp from a single dashboard — and let AI answer customers, follow up and take orders around the clock.</p>
       <div class="feats">
         <div class="feat" style="animation-delay:.2s"><i>💬</i>Unified inbox</div>
@@ -68,7 +69,6 @@ body{overflow:hidden;background:#eef0ff}
         <div class="feat" style="animation-delay:.56s"><i>📦</i>Orders &amp; leads</div>
       </div>
     </div>
-    <div class="chatdemo"><div class="cm in">এই শার্টটা কি M সাইজে আছে? 👕</div><div class="cm out">জি আছে! দাম ৮৫০৳। অর্ডার কনফার্ম করবো? 😊</div><div class="cm in">হ্যাঁ, ঢাকায় ডেলিভারি দিন</div></div>
   </section>
   <section class="formside">
     <div class="box">
@@ -82,10 +82,11 @@ body{overflow:hidden;background:#eef0ff}
         <div class="field hidden" id="nm"><label>Full name</label><div class="inwrap"><svg class="i" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><input class="input" name="name" placeholder="Your name" autocomplete="name"></div></div>
         <div class="field"><label>Email</label><div class="inwrap"><svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg><input class="input" name="email" type="email" required placeholder="you@company.com" autocomplete="email"></div></div>
         <div class="field"><label>Password</label><div class="inwrap"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><input class="input" name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="current-password"><button type="button" class="eye"></button></div></div>
-        <button class="btn btn-primary" style="height:48px;font-size:15px" id="go">Sign in</button>
+        <button class="btn btn-primary" id="go">Sign in</button>
       </form>
       <div class="sw" id="swrap">New to Social Loop? <a id="swl">Create a free account</a></div>
-      <div class="legal"><a href="/privacy">Privacy Policy</a><span>·</span><a href="/terms">Terms of Service</a><span>·</span><a href="/data-deletion">Data Deletion</a></div>
+      <div class="sep"></div>
+      <div class="legal"><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/data-deletion">Data Deletion</a></div>
       <div class="legal copy">© Social Loop by Agentix Global</div>
     </div>
   </section>
@@ -97,8 +98,6 @@ body{overflow:hidden;background:#eef0ff}
   $('#hbrand').innerHTML=SL.brand(44)+'<div><b>Social Loop</b><small>Unified inbox · AI sales</small></div>';
   $('#mbrand').innerHTML=SL.brand(40)+'<b>Social Loop</b>';
   $('.eye').innerHTML=SL.i('eye');
-  const words=['sells for you.','never sleeps.','replies in seconds.','understands voice.'];let wi=0,ci=0,del=false;
-  (function type(){const w=words[wi],el=$('#tw');el.textContent=w.slice(0,ci);if(!del&&ci<w.length){ci++;setTimeout(type,70)}else if(!del){del=true;setTimeout(type,1500)}else if(ci>0){ci--;setTimeout(type,35)}else{del=false;wi=(wi+1)%words.length;setTimeout(type,300)}})();
   try{cfg=await SL.get('/api/auth/config')}catch(e){}
   const q=new URLSearchParams(location.search); if(q.get('error')){const e=$('#err');e.textContent=q.get('error');e.classList.remove('hidden')}
   try{const m=await SL.get('/api/auth/me');location.href=m.user.role==='admin'?'/admin':'/app';return}catch(e){}

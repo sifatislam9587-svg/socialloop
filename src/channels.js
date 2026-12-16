@@ -97,15 +97,40 @@ export async function convert_audio(rel, target) { return rel; }
 
 // ---------------------------------------------------------------- sending
 /** Send a message to a customer. Returns the platform message id. */
-export async function send(conn, customer, mtype, text = "", media_rel = null) {
+/** Build Messenger/Instagram "generic template" elements from product/order cards. */
+async function _elements(cards) {
+  const out = [];
+  for (const c of (cards || []).slice(0, 10)) {
+    const el = { title: cut(c.title || "Item", 78) };
+    if (c.subtitle) el.subtitle = cut(c.subtitle, 78);
+    if (c.image) { try { el.image_url = await media_url(c.image); } catch { /* card without photo */ } }
+    const btns = [];
+    for (const b of (c.buttons || []).slice(0, 3)) {
+      if (b.url) btns.push({ type: "web_url", url: b.url, title: cut(b.title, 20) });
+      else btns.push({ type: "postback", title: cut(b.title, 20), payload: cut(String(b.payload || b.title), 900) });
+    }
+    if (btns.length) el.buttons = btns;
+    if (c.url) el.default_action = { type: "web_url", url: c.url };
+    out.push(el);
+  }
+  return out;
+}
+const _qr = (list) => (list || []).slice(0, 12).map((t) => ({ content_type: "text", title: cut(String(t), 20), payload: cut(String(t), 900) }));
+
+export async function send(conn, customer, mtype, text = "", media_rel = null, extra = null) {
   const token = await conn_token(conn);
   const plat = conn.platform;
   const to = customer.external_id;
   if (plat === "facebook" || plat === "instagram") {
     const base = "me";
     let msg;
-    if (mtype === "text") msg = { text: cut(text, 1990) };
-    else {
+    if (mtype === "text") {
+      msg = { text: cut(text, 1990) };
+      if (extra && (extra.quick_replies || []).length) msg.quick_replies = _qr(extra.quick_replies);
+    } else if (mtype === "carousel") {
+      msg = { attachment: { type: "template", payload: { template_type: "generic", elements: await _elements(extra && extra.cards) } } };
+      if (!msg.attachment.payload.elements.length) throw new ChannelError("Nothing to show in the product cards");
+    } else {
       if (mtype === "audio") media_rel = await convert_audio(media_rel, plat);
       msg = { attachment: { type: { image: "image", audio: "audio", video: "video" }[mtype] || "file",
         payload: { url: await media_url(media_rel), is_reusable: false } } };
@@ -123,14 +148,33 @@ export async function send(conn, customer, mtype, text = "", media_rel = null) {
     }
     if (j === null) throw new ChannelError((age > 86000 ? "Outside Meta's 24-hour messaging window — " : "") + String(last.message));
     const mid = j.message_id ?? "";
-    if (mtype !== "text" && text) {
+    if (!["text", "carousel"].includes(mtype) && text) {
       await graph("POST", _gp(conn, `${base}/messages`), token, null, { recipient: { id: to }, messaging_type: body.messaging_type, ...(body.tag ? { tag: body.tag } : {}), message: { text: cut(text, 1990) } });
     }
     return mid;
   }
   if (plat === "whatsapp") {
     const body = { messaging_product: "whatsapp", to };
-    if (mtype === "text") { body.type = "text"; body.text = { body: cut(text, 4000), preview_url: false }; }
+    if (mtype === "carousel") { // WhatsApp has no free carousel: send each product as a photo with caption
+      let last = "";
+      for (const c of ((extra && extra.cards) || []).slice(0, 5)) {
+        const cap = [c.title, c.subtitle].filter(Boolean).join("\n");
+        const b2 = { messaging_product: "whatsapp", to };
+        if (c.image) { b2.type = "image"; b2.image = { link: await media_url(c.image), caption: cut(cap, 1000) }; }
+        else { b2.type = "text"; b2.text = { body: cut(cap, 4000), preview_url: true }; }
+        const j2 = await graph("POST", `${conn.external_id}/messages`, token, null, b2);
+        last = ((j2.messages && j2.messages.length ? j2.messages : [{}])[0]).id ?? last;
+      }
+      return last;
+    }
+    const qrs = (extra && extra.quick_replies) || [];
+    if (mtype === "text" && qrs.length) {
+      body.type = "interactive";
+      if (qrs.length <= 3) body.interactive = { type: "button", body: { text: cut(text, 1000) },
+        action: { buttons: qrs.map((t, i) => ({ type: "reply", reply: { id: `qr${i}`, title: cut(String(t), 20) } })) } };
+      else body.interactive = { type: "list", body: { text: cut(text, 1000) },
+        action: { button: "Options", sections: [{ title: "Options", rows: qrs.slice(0, 10).map((t, i) => ({ id: `qr${i}`, title: cut(String(t), 24) })) }] } };
+    } else if (mtype === "text") { body.type = "text"; body.text = { body: cut(text, 4000), preview_url: false }; }
     else {
       if (mtype === "audio") media_rel = await convert_audio(media_rel, "whatsapp");
       const kind = { image: "image", audio: "audio", video: "video" }[mtype] || "document";
