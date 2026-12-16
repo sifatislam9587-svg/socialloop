@@ -384,6 +384,8 @@ export const STYLE_RULES = `
 - General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, EXACTLY the product name as in the product list, so a tap is recognised). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
+- EVERY time the customer asks about, or chooses, a product (even a second or third time, even if they already ordered something), send that product's card via "show_products". Never skip it because an earlier card or order exists.
+- If the customer already ordered and now wants MORE (another product or more quantity), put ONLY the new item(s) in "order" (the system adds them to the waiting order and sends one updated order box). Do not just say "added" without filling "order". Never write the order summary / totals / link yourself: the system sends one order box.
 - PHOTO request ("pic dao", "ছবি দেখান", "photo"): put the product id in "send_product_images" and keep "reply" to one short line; leave "show_products" EMPTY (plain pictures are sent, no cards, no buttons).
 - Never fill both "quick_replies" and "show_products" in one reply. If the customer taps a button it arrives as a normal message like "Honey নিতে চাই" or "Honey সম্পর্কে বিস্তারিত জানতে চাই": answer it directly (for "নিতে চাই" go to the order details flow; for "বিস্তারিত" see the product details rule above).
 - When the customer asks for a photo/picture ("pic dao", "ছবি দেখান"), you MUST put the product id in "send_product_images" (the product they were talking about, if clear) and say one short line. Never say you cannot send photos.
@@ -572,8 +574,16 @@ async function _generate_reply(owner, cust, pend, bot) {
     const last = [...pend].reverse().find((m) => m.text);
     const typed = String((last && last.text) || "").trim().replace(/[?।.!\s]+$/u, "").toLowerCase();
     if (typed && !data.show_products.length && !(data.send_product_images || []).length && !truthy(data.order)) {
-      const hit = (await db.q("SELECT id,name FROM products WHERE owner_id=? AND active=1", [owner])).find((x) => String(x.name).trim().toLowerCase() === typed);
-      if (hit) { data.show_products = [hit.id]; data.quick_replies = []; }
+      const prods = await db.q("SELECT id,name,category,tags FROM products WHERE owner_id=? AND active=1", [owner]);
+      let hit = prods.filter((x) => String(x.name).trim().toLowerCase() === typed);
+      // otherwise: the customer's words contain a product word (e.g. "ami nut nite chai" -> Nuts); not for plain order/ack messages
+      if (!hit.length && typed.length > 4 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
+        const words = typed.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+        const score = (x) => { const toks = `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+          return words.some((w) => toks.some((t) => t === w || (w.length >= 3 && (t.startsWith(w) || w.startsWith(t)) && Math.min(t.length, w.length) >= 3))); };
+        hit = prods.filter(score).slice(0, 3);
+      }
+      if (hit.length && hit.length <= 3) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
   } catch { /* optional */ }
   // user could have answered while we were thinking -> stay silent
@@ -622,7 +632,18 @@ async function _deliver_reply(owner, cust, data) {
     await db.log(owner, "warn", "ai", "Skipped a repeated reply", reply.slice(0, 120));
     reply = "";
   }
-  const cards = await product_cards(owner, data.show_products || [], cust);
+  // An order in this reply: save it and send ONE order box (+ invoice picture) instead of the chat text
+  const order = data.order;
+  let boxed = false;
+  if (order && typeof order === "object" && !Array.isArray(order) && truthy(order.items)) {
+    try {
+      const o = await create_order(owner, cust, order, "ai");
+      const bot2 = await db.get_setting(owner, "bot");
+      if (o && bot2.order_card !== false) { await send_order_card(owner, cust, o); boxed = true; }
+    } catch (e) { await err(owner, "Order creation failed", e); }
+  }
+  if (boxed) reply = "";
+  const cards = boxed ? [] : await product_cards(owner, data.show_products || [], cust);
   if (reply) {
     const qrs = cards.length ? [] : (data.quick_replies || []);
     try { await send_out(owner, cust, "text", reply, null, "ai", null, qrs.length ? { quick_replies: qrs } : null); }
@@ -644,14 +665,6 @@ async function _deliver_reply(owner, cust, data) {
     } catch (e) {
       await db.log(owner, "warn", "engine", "Could not send product image", S(e));
     }
-  }
-  const order = data.order;
-  if (order && typeof order === "object" && !Array.isArray(order) && truthy(order.items)) {
-    try {
-      const o = await create_order(owner, cust, order, "ai");
-      const bot2 = await db.get_setting(owner, "bot");
-      if (o && bot2.order_card !== false) await send_order_card(owner, cust, o);
-    } catch (e) { await err(owner, "Order creation failed", e); }
   }
   const fa = data.followup_at;
   const fu = await db.get_setting(owner, "followup");
@@ -1101,6 +1114,29 @@ export async function create_order(owner, cust, d, source = "manual") {
   const phone = d.phone || (cust && cust.phone) || "";
   const address = d.address || (cust && cust.address) || "";
   const t = db.now();
+  // Same customer orders again while the earlier order is still waiting (not packed/shipped): add to THAT order, one status page for all
+  if (cust && (source === "ai" || source === "web")) {
+    const prev = await db.one("SELECT * FROM orders WHERE owner_id=? AND customer_id=? AND status='pending' AND created_at>? ORDER BY id DESC LIMIT 1", [owner, cust.id, t - 12 * 3600]);
+    if (prev) {
+      const all = (db.jl(prev.items, []) || []).map((i) => ({ ...i }));
+      for (const it of items) {
+        const hit = all.find((x) => String(x.name).toLowerCase() === it.name.toLowerCase() && String(x.variant || "") === String(it.variant || ""));
+        if (hit) hit.qty = Number(hit.qty || 1) + it.qty; else all.push(it);
+      }
+      const sub2 = all.reduce((a, i) => a + Number(i.qty || 1) * Number(i.price || 0), 0);
+      const dlv = Math.max(Number(prev.delivery_charge) || 0, delivery);
+      const disc = (Number(prev.discount) || 0) + discount;
+      const note = [prev.note, d.note].filter(Boolean).join(" | ").slice(0, 300);
+      await db.run("UPDATE orders SET items=?, subtotal=?, delivery_charge=?, discount=?, total=?, name=?, phone=?, address=?, note=?, updated_at=? WHERE id=?",
+        [db.jd(all), sub2, dlv, disc, sub2 + dlv - disc, name || prev.name, phone || prev.phone, address || prev.address, note, t, prev.id]);
+      await cancelJobs(cust.id, ["idle", "promised"]);
+      const o2 = await db.one("SELECT * FROM orders WHERE id=?", [prev.id]);
+      o2.items = all; o2._merged = true;
+      await notify.alert(owner, "new_order", `Order ${o2.order_no} updated`, `${name || prev.name} — total ${fmtG(o2.total)} (items added)`);
+      await notify.emit(owner, "order.updated", o2);
+      return o2;
+    }
+  }
   const n = (await db.one("SELECT COUNT(*) n FROM orders WHERE owner_id=?", [owner])).n + 1;
   const oid = await db.run(`INSERT INTO orders(owner_id,customer_id,order_no,items,subtotal,delivery_charge,discount,total,status,name,phone,address,note,source,payment_status,created_at,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -1139,39 +1175,25 @@ export async function product_cards(owner, ids, cust = null) {
   }));
 }
 
-/** Order placed on the product web page: confirmation template, then the link + invoice picture. */
-export async function web_order_confirm(owner, cust, o) {
-  const items = (o.items || []).map((i) => `${i.name}${Number(i.qty) > 1 ? " × " + i.qty : ""}`).join(", ");
-  const dc = Number(o.delivery_charge) || 0;
-  const text = `✅ আপনার অর্ডারটি কনফার্ম হয়েছে!\n\n📦 ${items}\n💰 মোট: ৳${fmtG(o.total)}${dc ? " (ডেলিভারি চার্জ সহ)" : " + ডেলিভারি চার্জ"}\n👤 ${o.name}\n📞 ${o.phone}\n📍 ${o.address}\n\nশীঘ্রই আপনার কাছে পৌঁছে দেওয়া হবে। ধন্যবাদ!`;
-  await send_out(owner, cust, "text", text, null, "ai");
-  await send_order_card(owner, cust, o);
-}
-
-/** After an order: confirmation link + a neat order card (photo, items, total, "track order" button). */
+/** The order as ONE neat box (all details, "order status" button underneath) followed by the invoice picture. */
 export async function send_order_card(owner, cust, o) {
   const link = await orders_public.order_link(o.id);
-  const items = (o.items || []).map((i) => `${i.name || i.product}${Number(i.qty) > 1 ? " × " + i.qty : ""}`).join(", ");
-  if (link) {
-    try { await send_out(owner, cust, "text", `অর্ডারের বিস্তারিত ও বর্তমান অবস্থা দেখুন:\n${link}`, null, "ai"); }
-    catch (e) { await db.log(owner, "warn", "engine", "Could not send the order link", S(e)); return; }
-  }
-  let image = null;
-  try {
-    const first = (o.items || [])[0];
-    const nm = first && (first.name || first.product);
-    if (nm) { const p = await db.one("SELECT images FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?)", [owner, nm]); image = p ? (db.jl(p.images, []) || [])[0] || null : null; }
-  } catch { /* no photo */ }
-  const card = { title: `অর্ডার ${o.order_no} — গ্রহণ করা হয়েছে`, subtitle: `${items} · মোট ৳${fmtG(o.total)} · ${o.payment_status === "paid" ? "পেইড" : "ক্যাশ অন ডেলিভারি"}`.slice(0, 78),
-    image, url: link || undefined, buttons: link ? [{ title: "অর্ডারের অবস্থা", url: link }] : [] };
+  const items = (o.items || []).map((i) => `• ${i.name}${i.variant ? " (" + i.variant + ")" : ""} × ${i.qty}  ৳${fmtG(Number(i.qty || 1) * Number(i.price || 0))}`).join("\n");
+  const dc = Number(o.delivery_charge) || 0, dis = Number(o.discount) || 0;
+  const lines = [o._merged ? "✅ অর্ডারে নতুন আইটেম যোগ হয়েছে" : "✅ আপনার অর্ডার কনফার্ম হয়েছে", `🧾 অর্ডার নং: ${o.order_no}`, "", "📦 অর্ডারের পণ্য", items, "",
+    `🚚 ডেলিভারি: ${dc ? "৳" + fmtG(dc) : "দোকান কনফার্ম করবে"}`, ...(dis ? [`🏷️ ছাড়: −৳${fmtG(dis)}`] : []),
+    `💰 মোট: ৳${fmtG(o.total)}${dc ? "" : " + ডেলিভারি"} (ক্যাশ অন ডেলিভারি)`, "",
+    `👤 ${o.name || "-"}`, `📞 ${o.phone || "-"}`, `📍 ${String(o.address || "-").slice(0, 120)}`, "", "শীঘ্রই পৌঁছে দেওয়া হবে। ধন্যবাদ!"];
+  const extra = link ? { buttons: [{ title: "অর্ডারের অবস্থা", url: link }] } : null;
+  await send_out(owner, cust, "text", lines.join("\n"), null, "ai", null, extra);
   if (!link) return;
-  try { // a real PNG of the invoice (screenshot of our order page); if the platform cannot fetch it, fall back to the card below
+  try { // a real PNG of the invoice (screenshot of our order page, stored here, sent as a normal photo)
     const rel = await orders_public.invoice_png(o);
-    await send_out(owner, cust, "image", "", rel, "ai"); return;
-  } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture failed, sending the card instead", S(e).slice(0, 200)); }
-  try { await send_out(owner, cust, "carousel", `[Order card] ${o.order_no} — ৳${fmtG(o.total)}`, null, "ai", null, { cards: [card] }); }
-  catch (e) { await db.log(owner, "warn", "engine", "Could not send the order card", S(e)); }
+    await send_out(owner, cust, "image", "", rel, "ai");
+  } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture could not be made (the order box was still sent)", S(e).slice(0, 200)); }
 }
+/** Order placed on the product web page. */
+export const web_order_confirm = send_order_card;
 
 // ---------------------------------------------------------------- comments
 export async function on_comment(conn, platform, c) {

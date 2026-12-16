@@ -125,7 +125,10 @@ export async function send(conn, customer, mtype, text = "", media_rel = null, e
     const base = "me";
     let msg;
     if (mtype === "text") {
-      msg = { text: cut(text, 1990) };
+      const bt = ((extra && extra.buttons) || []).filter((b) => b && b.url).slice(0, 3);
+      if (bt.length) { // one neat box: the text with link button(s) underneath (button template, up to 640 characters)
+        msg = { attachment: { type: "template", payload: { template_type: "button", text: cut(text, 635), buttons: bt.map((b) => ({ type: "web_url", url: b.url, title: cut(b.title, 20) })) } } };
+      } else msg = { text: cut(text, 1990) };
       if (extra && (extra.quick_replies || []).length) msg.quick_replies = _qr(extra.quick_replies);
     } else if (mtype === "carousel") {
       msg = { attachment: { type: "template", payload: { template_type: "generic", elements: await _elements(extra && extra.cards) } } };
@@ -168,6 +171,9 @@ export async function send(conn, customer, mtype, text = "", media_rel = null, e
       return last;
     }
     const qrs = (extra && extra.quick_replies) || [];
+    if (mtype === "text" && extra && (extra.buttons || []).some((b) => b && b.url)) { // WhatsApp: no button template -> link under the text
+      text = text + "\n\n" + extra.buttons.filter((b) => b && b.url).map((b) => `${b.title}: ${b.url}`).join("\n");
+    }
     if (mtype === "text" && qrs.length) {
       body.type = "interactive";
       if (qrs.length <= 3) body.interactive = { type: "button", body: { text: cut(text, 1000) },

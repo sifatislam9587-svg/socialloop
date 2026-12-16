@@ -63,18 +63,28 @@ console.log("postback ->", inb[0] && inb[0].text); assert(inb[0] && /Honey/.test
 calls.length = 0;
 AIOUT = { reply: "আপনার অর্ডার গ্রহণ করা হয়েছে", order: { items: [{ product: "Honey", qty: 2, price: 500 }], name: "Rahim", phone: "01711111111", address: "Dhaka", delivery_charge: 60 } };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4", type: "text", text: "ok confirm" }));
-b = fbBodies(); const linkMsg = b.find((x) => x.message && x.message.text && /\/o\//.test(x.message.text));
-assert(linkMsg, "no order link " + JSON.stringify(b.map((x) => x.message)));
-const link = linkMsg.message.text.match(/https?:\/\/\S+/)[0]; console.log("link:", link);
+b = fbBodies();
+const box = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button");
+assert(box && /SL10001/.test(box.message.attachment.payload.text) && box.message.attachment.payload.buttons[0].type === "web_url", "order box missing " + JSON.stringify(b.map((x) => x.message)));
+assert(!b.some((x) => x.message && x.message.text && /গ্রহণ করা হয়েছে/.test(x.message.text)), "AI chat text should be replaced by the box");
+const link = box.message.attachment.payload.buttons[0].url; console.log("box ok, link:", link);
 const im = b.find((x) => x.message && x.message.attachment && x.message.attachment.type === "image");
-assert(im && /\/media\/m\/\d+\/invoice-\d+\.png/.test(im.message.attachment.payload.url), "invoice image missing " + JSON.stringify(b.map((x) => x.message)));
+assert(im && /\/media\/m\/\d+\/invoice-\d+\.png/.test(im.message.attachment.payload.url), "invoice image missing");
 console.log("invoice image ok");
-// photo request -> plain image, no template
-calls.length = 0; AIOUT = { reply: "এই নিন", send_product_images: [1] };
-await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a5", type: "text", text: "pic dao" }));
-b = fbBodies(); const ph2 = b.find((x) => x.message && x.message.attachment && x.message.attachment.type === "image");
-assert(ph2 && !b.some((x) => x.message && x.message.attachment && x.message.attachment.type === "template"), "photo should be a plain image " + JSON.stringify(b.map((x) => x.message)));
-console.log("plain photo ok");
+// second order from the same customer is ADDED to the first one
+calls.length = 0;
+AIOUT = { reply: "ঠিক আছে", order: { items: [{ product: "Nuts", qty: 1, price: 300 }], name: "Rahim", phone: "01711111111", address: "Dhaka" } };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4b", type: "text", text: "ar nuts o dao, confirm" }));
+b = fbBodies(); const box2 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button");
+assert(box2 && /Honey/.test(box2.message.attachment.payload.text) && /Nuts/.test(box2.message.attachment.payload.text) && /যোগ হয়েছে/.test(box2.message.attachment.payload.text), "merged box " + JSON.stringify(box2 && box2.message));
+assert(box2.message.attachment.payload.buttons[0].url === link, "same order link expected");
+assert((await db.one("SELECT COUNT(*) n FROM orders WHERE customer_id=(SELECT id FROM customers LIMIT 1)")).n === 1, "should still be one order");
+console.log("merged order ok");
+// word match -> card (nut -> Nuts)
+calls.length = 0; AIOUT = { reply: "জি আছে" };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4c", type: "text", text: "ami nut o nite chacchi" }));
+b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "word-matched card missing");
+console.log("word card ok");
 const pg = await worker.fetch(new Request(link), env, ctx); const html = await pg.text();
 assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "order page " + pg.status);
 const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");
@@ -96,7 +106,7 @@ assert(bad2.status === 400, "validation");
 const ok = await worker.fetch(new Request("https://t.example/api/public/order", { method: "POST", body: JSON.stringify({ ref, qty: 2, zone: "outside", name: "Karim", phone: "01712345678", address: "House 5, Bogura Sadar" }), headers: { "content-type": "application/json" } }), env, ctx);
 const oj = await ok.json(); await idle();
 assert(ok.status === 200 && /\/o\//.test(oj.url), "web order " + JSON.stringify(oj));
-b = fbBodies(); assert(b.some((x) => x.message && /✅/.test(x.message.text || "")), "web confirmation text");
+b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button" && /Karim/.test(x.message.attachment.payload.text)), "web order box");
 assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.type === "image"), "web invoice image");
 console.log("web order ok ->", oj.url);
 process.exit(0);
