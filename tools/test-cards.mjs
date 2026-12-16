@@ -45,7 +45,10 @@ await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a2", type: "text"
 b = fbBodies(); const car = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
 assert(car, "no carousel " + JSON.stringify(b));
 const els = car.message.attachment.payload.elements; assert(els.length === 2);
-assert(els[0].buttons.length === 2 && els[0].buttons[0].payload.startsWith("BUY:"), "buttons");
+assert(els[0].buttons.length === 2 && els[0].buttons[0].payload.startsWith("BUY:") && els[0].buttons[1].type === "web_url" && /\/p\//.test(els[0].buttons[1].url), "buttons " + JSON.stringify(els[0].buttons));
+const plink = els[0].buttons[1].url;
+const pp = await worker.fetch(new Request(plink), env, ctx); const ph = await pp.text(); assert(pp.status === 200 && /Honey/.test(ph) && /৳500/.test(ph), "product page");
+console.log("product page ok");
 assert(/৳500/.test(els[0].subtitle) && /423/.test(els[0].subtitle), els[0].subtitle);
 console.log("carousel ok:", els[0].title, "|", els[0].subtitle);
 // 3) postback button -> becomes a message
@@ -61,9 +64,15 @@ await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4", type: "text"
 b = fbBodies(); const linkMsg = b.find((x) => x.message && x.message.text && /\/o\//.test(x.message.text));
 assert(linkMsg, "no order link " + JSON.stringify(b.map((x) => x.message)));
 const link = linkMsg.message.text.match(/https?:\/\/\S+/)[0]; console.log("link:", link);
-const oc = b.find((x) => x.message && x.message.attachment && /অর্ডার/.test(x.message.attachment.payload.elements[0].title));
-assert(oc && oc.message.attachment.payload.elements[0].buttons[0].type === "web_url", "order card missing");
-console.log("order card ok:", oc.message.attachment.payload.elements[0].subtitle);
+const im = b.find((x) => x.message && x.message.attachment && x.message.attachment.type === "image");
+assert(im && /microlink/.test(im.message.attachment.payload.url) && !im.message.quick_replies, "invoice image missing " + JSON.stringify(b.map((x) => x.message)));
+console.log("invoice image ok");
+// photo request -> plain image, no template
+calls.length = 0; AIOUT = { reply: "এই নিন", send_product_images: [1] };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a5", type: "text", text: "pic dao" }));
+b = fbBodies(); const ph2 = b.find((x) => x.message && x.message.attachment && x.message.attachment.type === "image");
+assert(ph2 && !b.some((x) => x.message && x.message.attachment && x.message.attachment.type === "template"), "photo should be a plain image " + JSON.stringify(b.map((x) => x.message)));
+console.log("plain photo ok");
 const pg = await worker.fetch(new Request(link), env, ctx); const html = await pg.text();
 assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "order page " + pg.status);
 const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");

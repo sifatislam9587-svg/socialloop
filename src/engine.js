@@ -377,13 +377,15 @@ export const DEFAULT_PROMPT = ("You are a real, experienced salesperson at {shop
 export const STYLE_RULES = `
 ## HOW TO TALK (always follow)
 - Sound like a real person typing on a phone, never a bot. No headings, no bullet lists, no markdown, no "As an AI". Plain chat text.
-- NO emoji by default. A real shopkeeper almost never uses them. Use one only very rarely (about 1 reply in 10), and only if the customer used emoji first. Never end every message with a smiley.
+- Casual chat replies: NO emoji (a real shopkeeper rarely uses them; never end every message with a smiley). EXCEPTION: when you give structured information (product price/details/qualities, order summary or order confirmation) lay it out as a tidy multi-line template with one fitting emoji at the start of each line (e.g. 🍯 name, 💰 price, ✅ point, 📦 delivery), exactly like a shop would pre-write a template.
 - Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
 - Think like a professional salesman: read the customer's mood and intent (curious, comparing, hesitant, in a hurry, ready to buy, annoyed) and answer for THAT mood. Vary how you open each message; never start two replies the same way. Understand the whole message (and any photo/voice) first, then take the natural next step toward the sale (suggest, clarify, or ask for the order details).
 - General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, exactly the product/category name). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
-- Never fill both "quick_replies" and "show_products" in one reply. If the customer taps a button it arrives as a normal message like "Honey নিতে চাই" or "Honey সম্পর্কে বিস্তারিত জানতে চাই": answer it directly (for "নিতে চাই" go to the order details flow; for "বিস্তারিত" write 1-2 short lines of real details from the product data AND put that product's id in "show_products" so its card with photo and price goes with it).
+- Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
+- PHOTO request ("pic dao", "ছবি দেখান", "photo"): put the product id in "send_product_images" and keep "reply" to one short line; leave "show_products" EMPTY (plain pictures are sent, no cards, no buttons).
+- Never fill both "quick_replies" and "show_products" in one reply. If the customer taps a button it arrives as a normal message like "Honey নিতে চাই" or "Honey সম্পর্কে বিস্তারিত জানতে চাই": answer it directly (for "নিতে চাই" go to the order details flow; for "বিস্তারিত" see the product details rule above).
 - When the customer asks for a photo/picture ("pic dao", "ছবি দেখান"), you MUST put the product id in "send_product_images" (the product they were talking about, if clear) and say one short line. Never say you cannot send photos.
 - Send a single product photo ("send_product_images") ONLY when the customer asks for a photo/picture of one product. Never send images for a general list.
 - Give details (price, ingredients, stock) only about the product the customer asked about.
@@ -625,11 +627,11 @@ async function _deliver_reply(owner, cust, data) {
       await send_out(owner, cust, "carousel", "[Products] " + cards.map((c) => c.title).join(", ").slice(0, 300), null, "ai", null, { cards });
     } catch (e) { await db.log(owner, "warn", "engine", "Could not send product cards", S(e)); }
   }
-  for (const pid of (data.send_product_images || []).slice(0, 3)) {
+  for (const pid of (data.send_product_images || []).slice(0, 1)) {
     try {
       const p = await db.one("SELECT images,name FROM products WHERE id=? AND owner_id=?", [_pyInt(pid), owner]);
       const imgs = p ? db.jl(p.images, []) : [];
-      if (imgs && imgs.length) await send_out(owner, cust, "image", p.name, imgs[0], "ai");
+      for (const im of (imgs || []).slice(0, 3)) await send_out(owner, cust, "image", "", im, "ai");
     } catch (e) {
       await db.log(owner, "warn", "engine", "Could not send product image", S(e));
     }
@@ -712,17 +714,19 @@ export async function promise_time(owner, text) {
 
 // ---------------------------------------------------------------- sending (dashboard / AI / follow-up)
 export async function send_out(owner, cust, mtype, text = "", media_rel = null, sender = "admin", media_mime = null, extra = null) {
+  const asUrl = mtype === "imgurl"; // a picture the platform fetches from a web address; stored in the inbox as a text note
+  const wire = asUrl ? "image" : mtype;
   const conn = cust.conn_id ? await db.one("SELECT * FROM connections WHERE id=?", [cust.conn_id]) : null;
   if (!conn || conn.status !== "active") throw mkChannelError("This contact has no active connected account to reply through");
   let mid;
   try {
-    mid = await channels.send(conn, cust, mtype, text, media_rel, extra);
+    mid = await channels.send(conn, cust, wire, asUrl ? "" : text, media_rel, extra);
   } catch (e) {
-    if (isChannelError(e)) await store_message(owner, cust, "out", sender, mtype === "carousel" ? "text" : mtype, text, media_rel, media_mime, null, null, null, "failed", S(e).slice(0, 300));
+    if (isChannelError(e)) await store_message(owner, cust, "out", sender, (mtype === "carousel" || asUrl) ? "text" : mtype, text, asUrl ? null : media_rel, media_mime, null, null, null, "failed", S(e).slice(0, 300));
     throw e;
   }
-  await store_message(owner, cust, "out", sender, mtype === "carousel" ? "text" : mtype, text, media_rel, media_mime, mid || null, null, null, "sent", null);
-  await notify.emit(owner, "message.sent", { customer: public_customer(cust), type: mtype === "carousel" ? "text" : mtype, text, sender });
+  await store_message(owner, cust, "out", sender, (mtype === "carousel" || asUrl) ? "text" : mtype, text, asUrl ? null : media_rel, media_mime, mid || null, null, null, "sent", null);
+  await notify.emit(owner, "message.sent", { customer: public_customer(cust), type: (mtype === "carousel" || asUrl) ? "text" : mtype, text, sender });
   if (sender === "admin") {
     await db.run("UPDATE jobs SET status='cancelled' WHERE customer_id=? AND kind='reply' AND status='pending'", [cust.id]);
     await _handover(owner, cust);
@@ -771,6 +775,7 @@ export const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u{1F000}-\u{1F2FF}\uF
 export async function humanize(text, cust_id = null) {
   const t = text || "";
   if (!new RegExp(EMOJI_RE.source, "u").test(t)) return t;
+  if ((t.match(/\n/g) || []).length >= 2) return t; // a neat multi-line template (price / details / order summary): emoji allowed
   let keep = false;
   if (cust_id) {
     const last = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [cust_id]);
@@ -1115,13 +1120,14 @@ export async function product_cards(owner, ids) {
     rows = await db.q(`SELECT * FROM products WHERE owner_id=? AND active=1 AND id IN (${want.map(() => "?").join(",")})`, [owner, ...want]);
     rows.sort((a, b) => want.indexOf(a.id) - want.indexOf(b.id));
   }
-  return rows.map((p) => {
+  return Promise.all(rows.map(async (p) => {
     const imgs = db.jl(p.images, []) || [];
     const price = p.price ? `দাম ৳${fmtG(p.price)}` : "";
     const code = p.sku || p.id;
+    const url = await orders_public.product_link(p.id);
     return { id: p.id, title: p.name, subtitle: [price, code ? `কোড ${code}` : ""].filter(Boolean).join(" · "), image: imgs[0] || null,
-      buttons: [{ title: "এটি নিতে চাই", payload: `BUY:${p.id}` }, { title: "বিস্তারিত", payload: `INFO:${p.id}` }] };
-  });
+      url: url || undefined, buttons: [{ title: "এটি নিতে চাই", payload: `BUY:${p.id}` }, url ? { title: "বিস্তারিত", url } : { title: "বিস্তারিত", payload: `INFO:${p.id}` }] };
+  }));
 }
 
 /** After an order: confirmation link + a neat order card (photo, items, total, "track order" button). */
@@ -1141,6 +1147,10 @@ export async function send_order_card(owner, cust, o) {
   const card = { title: `অর্ডার ${o.order_no} — গ্রহণ করা হয়েছে`, subtitle: `${items} · মোট ৳${fmtG(o.total)} · ${o.payment_status === "paid" ? "পেইড" : "ক্যাশ অন ডেলিভারি"}`.slice(0, 78),
     image, url: link || undefined, buttons: link ? [{ title: "অর্ডারের অবস্থা", url: link }] : [] };
   if (!link) return;
+  try { // a real PNG of the invoice (screenshot of our order page); if the platform cannot fetch it, fall back to the card below
+    const iu = await orders_public.invoice_image_url(o);
+    if (iu) { await send_out(owner, cust, "imgurl", `[Invoice] ${o.order_no}`, iu, "ai"); return; }
+  } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture failed, sending the card instead", S(e).slice(0, 200)); }
   try { await send_out(owner, cust, "carousel", `[Order card] ${o.order_no} — ৳${fmtG(o.total)}`, null, "ai", null, { cards: [card] }); }
   catch (e) { await db.log(owner, "warn", "engine", "Could not send the order card", S(e)); }
 }

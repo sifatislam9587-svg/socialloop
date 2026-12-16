@@ -20,5 +20,10 @@ get("/o/<ref>", async (c) => {
   if (!o) return new Response("Order not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
   return new Response(await orders_public.render_page(o), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" } });
 });
+get("/p/<ref>", async (c) => {
+  const p = await orders_public.product_from_ref(c.params.ref);
+  if (!p) return new Response("Product not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+  return new Response(await orders_public.render_product_page(p), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", "x-robots-tag": "noindex" } });
+});
 get("/healthz", (c) => ({ ok: true }));
 get("/static/<path:p>", (c) => asset(c, "/static/" + c.params.p, { "cache-control": "public, max-age=300" }));
