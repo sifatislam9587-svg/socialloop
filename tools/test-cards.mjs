@@ -89,6 +89,13 @@ const pg = await worker.fetch(new Request(link), env, ctx); const html = await p
 assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "order page " + pg.status);
 const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");
 console.log("order page ok, bad ref", bad.status);
+// 4b) one product with 3 photos -> 3 cards
+await db.run("UPDATE products SET images=? WHERE name='Honey'", [JSON.stringify(["p/h.jpg", "p/h2.jpg", "p/h3.jpg"])]);
+calls.length = 0; AIOUT = { reply: "🍯 Honey\n💰 ৳500\n\nনিতে চান?" };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4d", type: "text", text: "Honey er dam koto" }));
+b = fbBodies(); const g3 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
+assert(g3 && g3.message.attachment.payload.elements.length === 3, "3 photo cards expected " + JSON.stringify(g3 && g3.message.attachment.payload.elements.length));
+console.log("all photos as cards ok");
 // 5) exact product name typed (tapped quick reply) -> card is forced
 calls.length = 0; AIOUT = { reply: "জি, মধু খাঁটি।" };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6", type: "text", text: "Honey" }));

@@ -384,6 +384,7 @@ export const STYLE_RULES = `
 - General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, EXACTLY the product name as in the product list, so a tap is recognised). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
+- If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
 - EVERY time the customer asks about, or chooses, a product (even a second or third time, even if they already ordered something), send that product's card via "show_products". Never skip it because an earlier card or order exists.
 - If the customer already ordered and now wants MORE (another product or more quantity), put ONLY the new item(s) in "order" (the system adds them to the waiting order and sends one updated order box). Do not just say "added" without filling "order". Never write the order summary / totals / link yourself: the system sends one order box.
 - PHOTO request ("pic dao", "ছবি দেখান", "photo"): put the product id in "send_product_images" and keep "reply" to one short line; leave "show_products" EMPTY (plain pictures are sent, no cards, no buttons).
@@ -577,11 +578,18 @@ async function _generate_reply(owner, cust, pend, bot) {
       const prods = await db.q("SELECT id,name,category,tags FROM products WHERE owner_id=? AND active=1", [owner]);
       let hit = prods.filter((x) => String(x.name).trim().toLowerCase() === typed);
       // otherwise: the customer's words contain a product word (e.g. "ami nut nite chai" -> Nuts); not for plain order/ack messages
+      const reply_text = String(data.reply || "");
       if (!hit.length && typed.length > 4 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
         const words = typed.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
         const score = (x) => { const toks = `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
           return words.some((w) => toks.some((t) => t === w || (w.length >= 3 && (t.startsWith(w) || w.startsWith(t)) && Math.min(t.length, w.length) >= 3))); };
         hit = prods.filter(score).slice(0, 3);
+      }
+      // or the reply itself presents exactly one product by its full name (a details template) -> its card goes with it
+      if (!hit.length && reply_text && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
+        const rl = reply_text.toLowerCase();
+        const named = prods.filter((x) => String(x.name).trim().length >= 3 && rl.includes(String(x.name).trim().toLowerCase()));
+        if (named.length === 1) hit = named;
       }
       if (hit.length && hit.length <= 3) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
@@ -1165,7 +1173,9 @@ export async function product_cards(owner, ids, cust = null) {
     rows = await db.q(`SELECT * FROM products WHERE owner_id=? AND active=1 AND id IN (${want.map(() => "?").join(",")})`, [owner, ...want]);
     rows.sort((a, b) => want.indexOf(a.id) - want.indexOf(b.id));
   }
-  return Promise.all(rows.map(async (p) => {
+  // ONE product asked about -> a card for EACH of its photos (swipe through all pictures); several products -> one card each
+  const one = rows.length === 1 && (db.jl(rows[0].images, []) || []).length > 1;
+  const cards = await Promise.all(rows.map(async (p) => {
     const imgs = db.jl(p.images, []) || [];
     const price = p.price ? `দাম ৳${fmtG(p.price)}` : "";
     const code = p.sku || p.id;
@@ -1173,6 +1183,9 @@ export async function product_cards(owner, ids, cust = null) {
     return { id: p.id, title: p.name, subtitle: [price, code ? `কোড ${code}` : ""].filter(Boolean).join(" · "), image: imgs[0] || null,
       url: url || undefined, buttons: [{ title: "এটি নিতে চাই", payload: `BUY:${p.id}` }, url ? { title: "বিস্তারিত", url } : { title: "বিস্তারিত", payload: `INFO:${p.id}` }] };
   }));
+  if (!one) return cards;
+  const base = cards[0], imgs = (db.jl(rows[0].images, []) || []).slice(0, 10);
+  return imgs.map((im) => ({ ...base, image: im }));
 }
 
 /** The order as ONE neat box (all details, "order status" button underneath) followed by the invoice picture. */
