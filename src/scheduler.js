@@ -45,6 +45,7 @@ export async function tick() {
   try {
     await security.expire_all();
     await db.run("DELETE FROM jobs WHERE status IN ('done','cancelled','failed') AND created_at<?", [db.now() - 3 * 86400]);
+    await db.run("UPDATE jobs SET status='pending' WHERE status='running' AND kind='reply' AND run_at<?", [db.now() - 75]); // Worker was cut off mid-reply -> try again at once
     await db.run("UPDATE jobs SET status='pending' WHERE status='running' AND run_at<?", [db.now() - 600]);
   } catch (e) { try { await db.log(0, "error", "scheduler", "Worker loop error", String(e && e.message || e)); } catch { /* ignore */ } }
   if (db.now() - _last_ig > 6 * 3600) {

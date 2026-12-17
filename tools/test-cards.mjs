@@ -9,11 +9,12 @@ const f = "/tmp/cards-test.db"; try { fs.unlinkSync(f); } catch {}
 const env = { DB: openD1(f, new URL("../schema.sql", import.meta.url).pathname), SECRET_KEY: "k", ADMIN_PASSWORD: "adminpass1", PBKDF2_ITER: "1000", PUBLIC_URL: "https://t.example" };
 const pend = new Set(); const ctx = { waitUntil: (p) => { pend.add(p); p.finally(() => pend.delete(p)); } };
 const idle = async () => { while (pend.size) await Promise.allSettled([...pend]); };
-const calls = []; let AIOUT = {};
+const calls = []; let AIOUT = {}; let AIFAIL = 0;
 const audio = new Uint8Array(40000).map((_, i) => (i * 7) & 255); audio.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
 globalThis.fetch = async (url, o = {}) => {
   url = String(url); calls.push([url, o]);
   if (url.includes("cdn.fb/voice")) return new Response(audio, { headers: { "content-type": "audio/mp4" } });
+  if (url.includes("generateContent") && AIFAIL > 0) { AIFAIL--; return new Response(JSON.stringify({ error: { message: "high demand" } }), { status: 503 }); }
   if (url.includes("generateContent")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AIOUT) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
   if (url.includes("api.microlink.io")) return new Response(JSON.stringify({ data: { screenshot: { url: "https://cdn.ml/shot.png" } } }), { status: 200 });
   if (url.includes("cdn.ml/shot.png")) return new Response(new Uint8Array(5000).fill(7), { headers: { "content-type": "image/png" } });
@@ -96,6 +97,19 @@ await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4d", type: "text
 b = fbBodies(); const g3 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
 assert(g3 && g3.message.attachment.payload.elements.length === 3, "3 photo cards expected " + JSON.stringify(g3 && g3.message.attachment.payload.elements.length));
 console.log("all photos as cards ok");
+// 4c) AI overloaded -> the reply is retried (not silence); extra message; cancel
+calls.length = 0; AIOUT = { reply: "জি বলুন", more: ["কোনটা লাগবে?"] }; AIFAIL = 3;
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4e", type: "text", text: "vai ekta kotha" }));
+const texts = fbBodies().map((x) => x.message && x.message.text).filter(Boolean);
+assert(texts.includes("জি বলুন") && texts.includes("কোনটা লাগবে?"), "retry should still answer + extra message " + JSON.stringify(texts));
+assert((await db.q("SELECT id FROM activity WHERE title LIKE 'AI did not answer%'")).length >= 1, "retry should be logged");
+console.log("AI retry + extra message ok");
+calls.length = 0; AIOUT = { reply: "ঠিক আছে, ক্যান্সেল করে দিলাম।", cancel_order: true };
+await db.run("UPDATE orders SET status='pending'");
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4f", type: "text", text: "vul hoye geche order cancel koren" }));
+assert((await db.one("SELECT status FROM orders LIMIT 1")).status === "cancelled", "order should be cancelled");
+console.log("cancel ok");
+await db.run("UPDATE orders SET status='pending'");
 // 5) exact product name typed (tapped quick reply) -> card is forced
 calls.length = 0; AIOUT = { reply: "জি, মধু খাঁটি।" };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6", type: "text", text: "Honey" }));

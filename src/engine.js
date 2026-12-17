@@ -361,7 +361,17 @@ export async function process_reply(job) {
     await run_ai_reply(owner, cust, pend, bot, deadline);
   } catch (e) {
     if (isPlanLocked(e)) return;
-    if (isAIError(e)) await err(owner, "AI reply failed", e);
+    if (isAIError(e)) {
+      const tries = (db.jl(job.payload, {}) || {}).try || 0;
+      if (tries < 2 && (await pending_inbound(cust.id)).length) { // overloaded / slow / rate-limited: do not leave the customer unanswered, try again shortly
+        await db.log(owner, "warn", "ai", `AI did not answer (try ${tries + 1}/3), retrying — ${cust.name}`, S(e).slice(0, 200));
+        const when = db.now() + (tries ? 45 : 12);
+        await db.run("INSERT INTO jobs(owner_id,kind,customer_id,run_at,payload,created_at) VALUES(?,?,?,?,?,?)", [owner, "reply", cust.id, when, db.jd({ try: tries + 1 }), db.now()]);
+        try { await scheduler.kick(when); } catch { /* cron picks it up */ }
+        return;
+      }
+      await err(owner, "AI reply failed — the customer got no answer", e);
+    }
     else if (isChannelError(e)) {
       await err(owner, "Could not send reply", e);
       await db.run("UPDATE connections SET last_error=? WHERE id=?", [S(e).slice(0, 200), cust.conn_id]);
@@ -380,6 +390,12 @@ export const STYLE_RULES = `
 - Casual chat replies: NO emoji (a real shopkeeper rarely uses them; never end every message with a smiley). EXCEPTION: when you give structured information (product price/details/qualities, order summary or order confirmation) lay it out as a tidy multi-line template with one fitting emoji at the start of each line (e.g. 🍯 name, 💰 price, ✅ point, 📦 delivery), exactly like a shop would pre-write a template.
 - Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
+- LISTEN FIRST. Read the customer's whole message (and the chat before it) and take what they say as the answer: if they already said the product, quantity, size, name, phone or address, NEVER ask for it again. Ask only for what is still missing, in ONE message.
+- Quantity: if they say "nibo / nite chai / order korbo" about a product and name no number, assume 1 and move on (mention "১টা" in the summary); never ask "কয়টা নেবেন?" as a separate step. If they state a quantity or unit (e.g. "1 kg", "২টা"), use exactly THAT for this order, never reuse an earlier order's size or amount. If the listing is in a different unit/size than they ask (e.g. listed 500g, they want 1 kg) say the listed size and price and quote the right total (e.g. 2 x 500g), or ask once if truly unclear.
+- Be a closer, not a clerk: after an answer, take the natural next step (suggest the best-fit item, mention a real benefit, give one clear next action). Never end with a vague "আর কিছু জানতে চাইলে বলুন" when you can move the sale forward. Never pester: one question at a time.
+- Handle doubts like a pro: price objection -> value first; "pore janabo" -> polite, no pressure; unsure -> one short helpful comparison.
+- Use "more" for a quick second message only when it really reads better (e.g. answer, then a separate short question). Usually one message is enough.
+- If the customer wants to cancel or says they ordered by mistake: if the latest order is still waiting, set "cancel_order": true and reply kindly in one line (offer to fix the order instead if it was only a wrong item). If it is already being processed, do not promise, say the team will check, set needs_human.
 - Think like a professional salesman: read the customer's mood and intent (curious, comparing, hesitant, in a hurry, ready to buy, annoyed) and answer for THAT mood. Vary how you open each message; never start two replies the same way. Understand the whole message (and any photo/voice) first, then take the natural next step toward the sale (suggest, clarify, or ask for the order details).
 - General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, EXACTLY the product name as in the product list, so a tap is recognised). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
@@ -426,6 +442,8 @@ Return ONE valid, compact JSON object and nothing else (no markdown, no text out
  "send_product_images": [],        // product ids whose photo to send (max 1), ONLY if the customer asked for a photo or is deciding on one product
  "quick_replies": [],              // tap-buttons (max 6, each <=20 chars) ONLY for a general product/category question; otherwise []
  "show_products": [],              // product ids (max 10) to show as a card carousel, per the rules above; otherwise []
+ "more": [],                       // optional 1-2 extra SHORT messages sent right after "reply" (use only when one message is not enough, e.g. answer + next question)
+ "cancel_order": false,            // true ONLY if the customer clearly wants to cancel / ordered by mistake an order that is still waiting (see "This customer")
  "customer": {"name": null, "phone": null, "address": null, "interest": null},  // fill only what the customer told you
  "order": null,                    // or {"items":[{"product":"name","variant":"e.g. Red / L","qty":1,"price":0}],"name":"","phone":"","address":"","delivery_charge":0,"discount":0,"note":""} — ONLY after the customer confirmed
  "followup_at": null,              // "YYYY-MM-DD HH:MM" (shop local time) if the customer promised to reply at a specific time (e.g. "I'll tell you this evening" -> 18:00)
@@ -469,7 +487,7 @@ export async function build_system(owner, cust) {
     db.q("SELECT q,a FROM faqs WHERE owner_id=? ORDER BY id LIMIT 60", [owner]),
     product_block(owner),
     db.one("SELECT COUNT(*) n FROM orders WHERE customer_id=?", [cust.id]),
-    db.one("SELECT order_no,created_at FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 1", [cust.id]),
+    db.one("SELECT order_no,created_at,status,items,total FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 1", [cust.id]),
   ]);
   if (faqs.length) parts.push("## FAQ\n" + faqs.map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n"));
   parts.push("## Products\n" + pb);
@@ -478,6 +496,8 @@ export async function build_system(owner, cust) {
     .filter(([, v]) => !v).map(([k]) => k);
   parts.push(`## This customer\nStill missing for an order: ${miss.join(", ") || "nothing"}`
     + (last_o && last_o.created_at > db.now() - 3600 ? ` | Last order ${last_o.order_no} already placed` : "")
+    + (last_o ? `\nLatest order: ${last_o.order_no} — status ${last_o.status} — ${(db.jl(last_o.items, []) || []).map((i) => `${i.name}${i.variant ? " (" + i.variant + ")" : ""} x${i.qty}`).join(", ")} — total ${last_o.total}`
+      + (last_o.status === "pending" ? " (still waiting: new items are ADDED to it; it can be cancelled)" : " (already being processed: cannot be changed or cancelled by you, say the team will check and set needs_human)") : "")
     + `\nName: ${cust.name} | Phone: ${cust.phone || "unknown"} | Address: ${cust.address || "unknown"} | `
     + `Channel: ${cust.platform} | Previous orders: ${orders} | Interested in: ${cust.interest || "unknown"}`);
   parts.push(STYLE_RULES);
@@ -541,7 +561,20 @@ export async function build_turns(cust, pend, limit) {
 export async function run_ai_reply(owner, cust, pend, bot, deadline = null) {
   const fx = bot.effects || {};
   await withTyping(owner, cust, fx, async (ty) => {
-    const data = await _generate_reply(owner, cust, pend, bot);
+    let data = await _generate_reply(owner, cust, pend, bot);
+    if (data !== null) {
+      const prevOut = await db.one("SELECT text FROM messages WHERE customer_id=? AND direction='out' ORDER BY id DESC LIMIT 1", [cust.id]);
+      const nz = (x) => String(x || "").replace(new RegExp(NW + "+", "gu"), "");
+      const empty = !String(data.reply || "").trim() && !truthy(data.order) && !(data.show_products || []).length && !(data.send_product_images || []).length;
+      const dup = data.reply && prevOut && nz(prevOut.text) === nz(data.reply);
+      if (empty || dup) {
+        await db.log(owner, "warn", "ai", empty ? "AI gave an empty answer — asking again" : "AI repeated its last message — asking again", String(data.reply || "").slice(0, 100));
+        const again = await _generate_reply(owner, cust, pend, bot, empty
+          ? "Your last answer was empty. The customer is waiting: answer them now, briefly and helpfully."
+          : "Your answer was identical to your previous message. Say something NEW that moves the chat forward (answer their latest words directly), in different words.");
+        if (again) data = again;
+      }
+    }
     if (data === null || (await _stale(cust.id, pend))) return; // customer wrote again -> the newer job answers everything together
     if (deadline === null) await ty.pace(data.reply || "", fx);
     else if (!(await _wait_until(deadline, cust.id, pend))) return;
@@ -549,8 +582,8 @@ export async function run_ai_reply(owner, cust, pend, bot, deadline = null) {
   });
 }
 
-async function _generate_reply(owner, cust, pend, bot) {
-  const system = await build_system(owner, cust);
+async function _generate_reply(owner, cust, pend, bot, note = "") {
+  const system = (await build_system(owner, cust)) + (note ? `\n\n## IMPORTANT NOW\n${note}` : "");
   try { await ai.annotate_media(owner, cust, pend); }
   catch (ex) { await db.log(owner, "warn", "ai", "Could not read customer media", S(ex).slice(0, 300)); }
   const turns = await build_turns(cust, pend, parseInt(bot.history_limit || 24, 10));
@@ -651,6 +684,17 @@ async function _deliver_reply(owner, cust, data) {
     } catch (e) { await err(owner, "Order creation failed", e); }
   }
   if (boxed) reply = "";
+  // Customer changed their mind / ordered by mistake: cancel their waiting order
+  if (truthy(data.cancel_order)) {
+    try {
+      const co = await db.one("SELECT * FROM orders WHERE owner_id=? AND customer_id=? AND status='pending' ORDER BY id DESC LIMIT 1", [owner, cust.id]);
+      if (co) {
+        await db.run("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", [db.now(), co.id]);
+        await notify.alert(owner, "new_order", `Order ${co.order_no} cancelled by the customer`, `${cust.name}: ${String(data.reason || "customer asked to cancel").slice(0, 120)}`);
+        await db.log(owner, "info", "engine", `Order ${co.order_no} cancelled at the customer's request`, cust.name);
+      } else await db.log(owner, "warn", "engine", "Customer asked to cancel but no waiting order was found", cust.name);
+    } catch (e) { await db.log(owner, "warn", "engine", "Order cancel failed", S(e).slice(0, 200)); }
+  }
   const cards = boxed ? [] : await product_cards(owner, data.show_products || [], cust);
   if (reply) {
     const qrs = cards.length ? [] : (data.quick_replies || []);
@@ -659,6 +703,13 @@ async function _deliver_reply(owner, cust, data) {
       if (!qrs.length || !isChannelError(e)) throw e;
       await send_out(owner, cust, "text", reply, null, "ai");
     }
+  }
+  // a second / third short message when one is not enough (like a person typing twice)
+  for (const m of (Array.isArray(data.more) ? data.more : []).slice(0, 2)) {
+    const t = await humanize(String(m || "").trim(), cust.id);
+    if (!t) continue;
+    await sleep(1400);
+    await send_out(owner, cust, "text", t, null, "ai");
   }
   if (cards.length) {
     try {
