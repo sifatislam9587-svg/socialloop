@@ -405,6 +405,8 @@ export const STYLE_RULES = `
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
 - FIRST question about a kind of product ("shirt ache?", "শার্ট আছে?"): start with a warm confirmation like a shop owner ("জি ভাই, আমাদের কাছে শার্ট আছে, প্রিমিয়াম কোয়ালিটির…") in ONE or TWO short lines, then ALWAYS put ALL matching product ids (max 5) in "show_products" so the cards follow. No colour / size buttons yet and no order questions: the customer is only looking.
+- In that first answer talk ONLY about qualities (fabric, comfort, look, use) in 1-2 lines: NO price, NO colour/size list, NO order questions. The card shows the rest.
+- If the customer says only that they need "some product" / asks what you have without naming one: ask what they are looking for in one short line and put NO colour/size buttons; the product names are added as buttons.
 - Only when the customer says they want to take it ("নিব", "নিতে চাই", taps "এটি নিতে চাই") start the step-by-step order questions: ONE thing per message (colour/option -> size -> quantity -> area), each with tap buttons. If the customer only ASKS what colours / sizes exist ("ki ki colour ache?", "size ki ki ache?"), list them in the reply and give the matching buttons (colour question -> colour buttons, size question -> size buttons, never the other group), without starting the order.
 - A product's card is sent ONLY ONCE per customer: the first time they ask about or choose that product. After that, answer in text only for that product (the list "Product cards ALREADY shown" in "This customer" tells you which). A DIFFERENT product the customer asks about later gets its own card, once. Never put an already-shown id in "show_products".
 - BUTTONS (quick_replies) are for ANY time you ask the customer to pick from a small set: colour, size, weight/quantity pack, model, flavour, brand, category, which product, 1/2/3 pieces, inside/outside Dhaka, yes/no. Put the options (max 6, each max 20 chars, taken from the product data) in "quick_replies" and ask the question in "reply". A tap comes back as their message. Use them whenever the options are known; do not invent options.
@@ -654,7 +656,10 @@ export async function next_step(owner, draft) {
   if ((dc.inside !== null || dc.outside !== null) && !(Number(p.delivery_charge) > 0) && !draft.zone) return { kind: "zone", p, a, b, options: ["ঢাকার ভিতরে", "ঢাকার বাইরে"], ask: "ডেলিভারি ঢাকার ভিতরে নাকি বাইরে?" };
   return { kind: "contact", p, a, b };
 }
-const GENERAL_Q_RE = /(কি\s*কি|কী\s*কী|ki\s*ki|কি\s*আছে|কী\s*আছে|ki\s*ache|what\s+(do|products)|products?\s*(list|ache|ase)|প্রোডাক্ট|পণ্য|পন্য|collection)/iu;
+const GENERAL_Q_RE = /(কি\s*কি|কী\s*কী|ki\s*ki|কি\s*আছে|কী\s*আছে|ki\s*ache|what\s+(do|products|kind)|products?\s*(list|ache|ase|lagbe|lagto|dekhte|dekhan)|প্রোডাক্ট|পণ্য|পন্য|জিনিস|collection|product|kichu|kichhu|কিছু\s*(লাগ|চাই|নিব|নিতে|দেখ)|ki\s*dhoroner|কি\s*ধরনের|কী\s*ধরনের)/iu;
+/** common Bangla product words -> English, so "শার্ট" finds "Premium Shirt" (and the other way round) */
+const BN_EN = { "শার্ট": "shirt", "টি-শার্ট": "tshirt", "টিশার্ট": "tshirt", "প্যান্ট": "pant", "ট্রাউজার": "trouser", "জিন্স": "jeans", "ক্যাপ": "cap", "টুপি": "cap", "জুতা": "shoe", "জুতো": "shoe", "স্যান্ডেল": "sandal", "ব্যাগ": "bag", "ঘড়ি": "watch", "পাঞ্জাবি": "panjabi", "শাড়ি": "saree", "থ্রি পিস": "three piece", "জ্যাকেট": "jacket", "হুডি": "hoodie", "মোজা": "socks", "মধু": "honey", "বাদাম": "nuts", "খেজুর": "dates", "তেল": "oil", "চাল": "rice", "ডাল": "dal", "চা": "tea", "কফি": "coffee", "ঘি": "ghee", "মসলা": "spice", "আচার": "pickle", "মোবাইল": "mobile", "ফোন": "phone", "চার্জার": "charger", "হেডফোন": "headphone", "কসমেটিক": "cosmetic", "ক্রিম": "cream", "সাবান": "soap", "শ্যাম্পু": "shampoo", "পারফিউম": "perfume", "আতর": "attar" };
+const bn2en = (s) => { let x = String(s || "").toLowerCase(); let add = ""; for (const [b, e] of Object.entries(BN_EN)) if (x.includes(b)) add += " " + e; return x + add; };
 const _CONTACT_ASK = /ফোন|মোবাইল|নম্বর|ঠিকানা|নাম\s*[:：]|phone|address|mobile/i;
 
 const cards_key = (cid) => `cards_${cid}`;
@@ -685,15 +690,16 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
   // The customer tapped / typed exactly one product's name: they want to know about it -> its card always goes with the answer
   try {
     const last = [...pend].reverse().find((m) => m.text);
-    const typed = String((last && last.text) || "").trim().replace(/[?।.!\s]+$/u, "").toLowerCase();
+    const typedRaw = String((last && last.text) || "").trim().replace(/[?।.!\s]+$/u, "").toLowerCase();
+    const typed = typedRaw;
     if (typed && !data.show_products.length && !(data.send_product_images || []).length && !truthy(data.order)) {
       const prods = await db.q("SELECT id,name,category,tags FROM products WHERE owner_id=? AND active=1", [owner]);
       let hit = prods.filter((x) => String(x.name).trim().toLowerCase() === typed);
       // otherwise: the customer's words contain a product word (e.g. "ami nut nite chai" -> Nuts); not for plain order/ack messages
       const reply_text = String(data.reply || "");
-      if (!hit.length && typed.length > 4 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
-        const words = typed.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
-        const score = (x) => { const toks = `${x.name} ${x.category || ""} ${x.tags || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+      if (!hit.length && typed.length >= 3 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
+        const words = bn2en(typed).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+        const score = (x) => { const toks = bn2en(`${x.name} ${x.category || ""} ${x.tags || ""}`).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
           return words.some((w) => toks.some((t) => t === w || (w.length >= 3 && (t.startsWith(w) || w.startsWith(t)) && Math.min(t.length, w.length) >= 3))); };
         hit = prods.filter(score).slice(0, 5);
       }
@@ -752,11 +758,25 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (data) data.show_products = [];
       }
     }
+    // customer asks "what do you have / I need some product" (or the reply asks "what kind of product?") -> the shop's product names as buttons, always
+    let generalQ = false;
+    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !buying) {
+      const lastIn = [...pend].reverse().find((m) => m.text);
+      const askKind = /(কী|কি|কোন)\s*(ধরনের|ধরণের|টাইপের)?\s*(প্রোডাক্ট|পণ্য|জিনিস)|কী\s*দেখতে\s*চান|কি\s*লাগবে|কী\s*লাগবে|what\s+(kind|type)/i.test(String(data.reply || ""));
+      if (lastIn && (GENERAL_Q_RE.test(String(lastIn.text)) || askKind) && !draft.product && !/রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i.test(String(lastIn.text))) {
+        const prods = await db.q("SELECT name,category FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 40", [owner]);
+        const cats = [...new Set(prods.map((x) => String(x.category || "").trim()).filter(Boolean))];
+        const names = prods.map((x) => x.name);
+        const lst = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6).map((x) => String(x).slice(0, 20));
+        if (lst.length) { data.quick_replies = lst; generalQ = true; }
+      }
+    }
     // the reply asks for / lists colour, size, weight, quantity or area but the AI gave no (or wrong) buttons -> buttons from the product, matching what was asked
-    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
+    if (data && !generalQ && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
       const rp = String(data.reply || "");
       const lastTx = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
-      if (/[?？]|কি|কী|কোন|নেবেন|চান|ki|ache|কোনটি|লাগবে/i.test(rp + " " + lastTx)) {
+      const optCtx = buying || !!draft.product || /রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model|কয়টা|quantity/i.test(lastTx);
+      if (optCtx && /[?？]|কি|কী|কোন|নেবেন|চান|ki|ache|কোনটি|লাগবে/i.test(rp + " " + lastTx)) {
         const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
         const toks = (x) => `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
         const mentions = (txt, x) => { const l = String(txt || "").toLowerCase(); return l.includes(_lc(x.name)) || toks(x).some((w) => w.length >= 4 && l.includes(w)); };
@@ -778,7 +798,7 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (prod) {
           const g = variant_groups(prod);
           const ask = (rp + " " + lastTx);
-          const askSize = /সাইজ|size|মাপ/i.test(ask), askO1 = /রং|রঙ|কালার|colou?r|ওজন|weight|কেজি|গ্রাম|মডেল|ধরন|প্যাক|pack|ভ্যারিয়েন্ট|variant|ফ্লেভার|flavou?r/i.test(ask);
+          const askSize = /সাইজ|size|মাপ/i.test(ask), askO1 = /রং|রঙ|কালার|colou?r|ওজন|weight|কেজি|গ্রাম|মডেল|প্যাক|pack|ভ্যারিয়েন্ট|variant|ফ্লেভার|flavou?r/i.test(ask);
           const askQty = /কয়টা|কতটা|কয়\s*(পিস|কেজি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i.test(rp);
           const askZone = /ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ডেলিভারি.*(কোথায়|এলাকা)/i.test(rp);
           let opts = [];
@@ -801,16 +821,7 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         data.quick_replies = nx3.options || []; data.more = [];
       }
     }
-    // customer asks "what do you have?" and the AI forgot the buttons -> product names as buttons
-    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
-      const lastIn = [...pend].reverse().find((m) => m.text);
-      if (lastIn && GENERAL_Q_RE.test(String(lastIn.text))) {
-        const prods = await db.q("SELECT name,category FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 40", [owner]);
-        const cats = [...new Set(prods.map((x) => String(x.category || "").trim()).filter(Boolean))];
-        const names = prods.map((x) => x.name);
-        data.quick_replies = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6).map((x) => String(x).slice(0, 20));
-      }
-    }
+    if (data && !(data.show_products || []).length === false) data.quick_replies = [];
     if (data && bot_ui.buttons === false) data.quick_replies = [];
   } catch (e) { await db.log(owner, "warn", "engine", "Order-flow check failed", S(e).slice(0, 200)); }
   if (data === null || data === undefined) return null;
@@ -1436,10 +1447,10 @@ export async function product_cards(owner, ids, cust = null) {
   const one = rows.length === 1 && (db.jl(rows[0].images, []) || []).length > 1;
   const cards = await Promise.all(rows.map(async (p) => {
     const imgs = db.jl(p.images, []) || [];
-    const price = p.price ? `দাম ৳${fmtG(p.price)}` : "";
-    const code = p.sku || p.id;
+    const desc = String(p.description || "").replace(/\s+/g, " ").trim();
+    const quality = (desc.length > 78 ? desc.slice(0, 75).replace(/\s+\S*$/, "") + "…" : desc) || [p.brand, p.category].filter(Boolean).join(" · ");
     const url = await orders_public.product_link(p.id, cust ? cust.id : 0);
-    return { id: p.id, title: p.name, subtitle: [price, code ? `কোড ${code}` : ""].filter(Boolean).join(" · "), image: imgs[0] || null,
+    return { id: p.id, title: p.name, subtitle: quality || "", image: imgs[0] || null,
       url: url || undefined, buttons: [{ title: "এটি নিতে চাই", payload: `BUY:${p.id}` }, url ? { title: "বিস্তারিত", url } : { title: "বিস্তারিত", payload: `INFO:${p.id}` }] };
   }));
   if (!one) return cards;

@@ -53,7 +53,7 @@ assert(els[0].buttons.length === 2 && els[0].buttons[0].payload.startsWith("BUY:
 const plink = els[0].buttons[1].url;
 const pp = await worker.fetch(new Request(plink), env, ctx); const ph = await pp.text(); assert(pp.status === 200 && /Honey/.test(ph) && /৳500/.test(ph), "product page");
 console.log("product page ok");
-assert(/৳500/.test(els[0].subtitle) && /423/.test(els[0].subtitle), els[0].subtitle);
+assert(!/৳/.test(els[0].subtitle || ""), "card subtitle has no price: " + els[0].subtitle)
 console.log("carousel ok:", els[0].title, "|", els[0].subtitle);
 // 3) postback button -> becomes a message
 calls.length = 0; AIOUT = { reply: "কত পিস লাগবে?" };
@@ -227,4 +227,14 @@ assert(qrOf(b).join() === "Brown,Navy,Olive", "colour question -> colour buttons
 b = await say("h2", "Size ki ki ache?", { reply: "শার্টগুলো এম, এল, এক্সএল সাইজে পেয়ে যাবেন। কোন সাইজটি লাগবে বলুন?", quick_replies: ["Brown", "Navy", "Olive"] });
 assert(qrOf(b).join() === "M,L,XL,XXL", "size question -> size buttons, no stale colours " + qrOf(b));
 console.log("colour/size info buttons ok");
+// ===== general product question -> product-name buttons; Bangla word -> card; card has no price =====
+await db.run("DELETE FROM settings WHERE key LIKE 'draft_%' OR key LIKE 'cards_%'");
+await db.run("UPDATE products SET description='নরম ফেব্রিক, আরামদায়ক, প্রতিদিনের জন্য দারুণ' WHERE name='Premium Shirt'");
+b = await say("i1", "Amr kichu product lagto vai", { reply: "জি ভাই, বলুন কী ধরনের প্রোডাক্ট দেখতে চাচ্ছিলেন?" });
+assert(qrOf(b).includes("Premium Shirt") && !qrOf(b).includes("Brown"), "product-name buttons, not colours " + qrOf(b));
+b = await say("i2", "শার্ট", { reply: "আমাদের ক্যাজুয়াল শার্টগুলো খুবই আরামদায়ক। আপনার পছন্দের রঙ ও সাইজ বেছে নিতে পারেন:" });
+const car9 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
+assert(car9 && car9.message.attachment.payload.elements.some((e) => /Shirt/.test(e.title)) && !car9.message.attachment.payload.elements.some((e) => /৳|দাম/.test(e.subtitle || "")), "Bangla word -> shirt card, no price " + JSON.stringify(b.map((x) => x.message)).slice(0, 400));
+assert(!qrOf(b).length, "no option buttons while only browsing " + qrOf(b));
+console.log("general question / Bangla card ok");
 process.exit(0);
