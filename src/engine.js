@@ -397,6 +397,8 @@ export const STYLE_RULES = `
 - Handle doubts like a pro: price objection -> value first; "pore janabo" -> polite, no pressure; unsure -> one short helpful comparison.
 - Use "more" for a quick second message only when it really reads better (e.g. answer, then a separate short question). Usually one message is enough.
 - If the customer wants to cancel or says they ordered by mistake: if the latest order is still waiting, set "cancel_order": true and reply kindly in one line (offer to fix the order instead if it was only a wrong item). If it is already being processed, do not promise, say the team will check, set needs_human.
+- If the customer says the order was wrong and gives the right one ("ভুল হয়েছে, X না Y"), set "cancel_order": true AND put ONLY the corrected, complete order in "order" (never add to the wrong one). Confirm in one line what changed.
+- NEVER say an order is confirmed unless you filled the complete "order" in this same answer.
 - Think like a professional salesman: read the customer's mood and intent (curious, comparing, hesitant, in a hurry, ready to buy, annoyed) and answer for THAT mood. Vary how you open each message; never start two replies the same way. Understand the whole message (and any photo/voice) first, then take the natural next step toward the sale (suggest, clarify, or ask for the order details).
 - General product question ("what do you have?", "ki ki ache?"): give a short text naming the products or categories and put the same names in "quick_replies" (tap buttons, max 6, each max 20 characters, EXACTLY the product name as in the product list, so a tap is recognised). Do NOT send cards for this. Then ask which one they want to know about.
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
@@ -716,7 +718,21 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       if (!dd.option1 && o0.variant) { dd.option1 = o0.variant; dd.option2 = o0.variant; }
       if (!dd.zone && data.order.delivery_zone) dd.zone = data.order.delivery_zone;
     }
-    const draft = await merge_draft(owner, cust.id, dd);
+    const pre = await get_draft(owner, cust.id); // the state BEFORE this message: the customer's text answers the question asked then
+    let draft = await merge_draft(owner, cust.id, dd);
+    {
+      // a tapped / typed answer to the current question is recorded even if the AI forgot to put it in order_draft
+      const lastIn0 = [...pend].reverse().find((m) => m.text);
+      const tx = lastIn0 ? String(lastIn0.text).trim() : "";
+      if (tx && pre.product && tx.length <= 40 && !note) {
+        const s0 = await next_step(owner, pre);
+        const cap = {};
+        if (s0.kind === "option1" || s0.kind === "option2") { const hit = _pick(tx, s0.options.length ? (s0.kind === "option1" ? variant_groups(s0.p).o1 : variant_groups(s0.p).o2For(_pick(pre.option1, variant_groups(s0.p).o1))) : []); if (hit) cap[s0.kind] = hit; }
+        else if (s0.kind === "qty") { const m = /(\d{1,2})/.exec(_dig(tx)); if (m && Number(m[1]) > 0) cap.qty = Number(m[1]); }
+        else if (s0.kind === "zone") { const z = zone_of(tx); if (z) cap.zone = z; }
+        if (Object.keys(cap).length) draft = await merge_draft(owner, cust.id, cap);
+      }
+    }
     const buying = truthy(data.buy_intent) || (data.order && typeof data.order === "object" && truthy(data.order.items));
     if (buying) {
       let nx = await next_step(owner, draft);
@@ -732,6 +748,32 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         }
         if (data && !data.quick_replies.length && nx.options && nx.options.length) data.quick_replies = nx.options.slice(0, 6);
         if (data) data.show_products = [];
+      }
+    }
+    // the reply asks for colour / size / weight / quantity / area but the AI gave no buttons -> add them from the product
+    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
+      const rp = String(data.reply || "");
+      if (/[?？]|কি|কী|কোন|নেবেন|চান/.test(rp)) {
+        const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
+        const named = prodsAll.filter((x) => _lc(rp).includes(_lc(x.name)));
+        const pn = draft.product || (named.length === 1 ? named[0].name : "");
+        if (pn || prodsAll.length === 1) {
+          const nx2 = await next_step(owner, { ...draft, product: pn || prodsAll[0].name });
+          const re = nx2.kind === "option1" || nx2.kind === "option2" ? /রং|কালার|রঙ|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|কোনটি|কোন\s|ধরন|মডেল|প্যাক|pack|ভ্যারিয়েন্ট|variant/i
+            : nx2.kind === "qty" ? /কয়টা|কতটা|কয়\s*(পিস|কেজি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i
+            : nx2.kind === "zone" ? /ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ডেলিভারি.*(কোথায়|এলাকা)|inside|outside/i : null;
+          if (re && re.test(rp) && nx2.options && nx2.options.length) data.quick_replies = nx2.options.slice(0, 8);
+        }
+      }
+    }
+    // the reply says "order confirmed" but no complete order was made -> never leave a fake confirmation
+    if (data && !data.order && !note && /(অর্ডার[^।\n]{0,25}(কনফার্ম|নিশ্চিত|সম্পন্ন|গ্রহণ)|কনফার্ম\s*(হয়েছে|করে\s*(দিয়েছি|ফেলেছি))|order\s*(is\s*)?confirmed)/i.test(String(data.reply || ""))) {
+      const again = await _generate_reply(owner, cust, pend, bot, "Your reply said the order is confirmed, but the \"order\" field is empty, so nothing was saved. Either fill the complete \"order\" (only if product, option, qty, area, name, phone and full address are all known) or ask for the ONE missing thing. Never say 'confirmed' without the order.");
+      if (again) data = again;
+      if (data && !data.order && /(কনফার্ম|নিশ্চিত|confirmed)/i.test(String(data.reply || ""))) {
+        const nx3 = await next_step(owner, await get_draft(owner, cust.id));
+        data.reply = nx3.kind === "contact" ? "অর্ডারটি কনফার্ম করতে আপনার নাম, মোবাইল নম্বর ও পূর্ণ ঠিকানা দিন।" : nx3.ask;
+        data.quick_replies = nx3.options || []; data.more = [];
       }
     }
     // customer asks "what do you have?" and the AI forgot the buttons -> product names as buttons
@@ -793,6 +835,19 @@ async function _deliver_reply(owner, cust, data) {
     await db.log(owner, "warn", "ai", "Skipped a repeated reply", reply.slice(0, 120));
     reply = "";
   }
+  // Customer changed their mind / ordered by mistake: cancel their waiting order FIRST (so a corrected order is a fresh one, never mixed into the wrong one)
+  let cancelledNo = "";
+  if (truthy(data.cancel_order)) {
+    try {
+      const co = await db.one("SELECT * FROM orders WHERE owner_id=? AND customer_id=? AND status='pending' ORDER BY id DESC LIMIT 1", [owner, cust.id]);
+      if (co) {
+        await db.run("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", [db.now(), co.id]);
+        cancelledNo = co.order_no;
+        await notify.alert(owner, "new_order", `Order ${co.order_no} cancelled by the customer`, `${cust.name}: ${String(data.reason || "customer asked to cancel").slice(0, 120)}`);
+        await db.log(owner, "info", "engine", `Order ${co.order_no} cancelled at the customer's request`, cust.name);
+      } else await db.log(owner, "warn", "engine", "Customer asked to cancel but no waiting order was found", cust.name);
+    } catch (e) { await db.log(owner, "warn", "engine", "Order cancel failed", S(e).slice(0, 200)); }
+  }
   // An order in this reply: save it and send ONE order box (+ invoice picture) instead of the chat text
   const order = data.order;
   let boxed = false;
@@ -807,6 +862,7 @@ async function _deliver_reply(owner, cust, data) {
       data.show_products = []; data.more = [];
     } else try {
       const o = await create_order(owner, cust, order, "ai");
+      if (cancelledNo) { try { await send_out(owner, cust, "text", `আগের অর্ডারটি (${cancelledNo}) বাতিল করে দিয়েছি। নতুন সঠিক অর্ডারটি এই নিচে 👇`, null, "ai"); } catch { /* optional */ } }
       const bot2 = await db.get_setting(owner, "bot");
       await clear_draft(owner, cust.id);
       const ui = bot2.ui || {};
@@ -814,17 +870,6 @@ async function _deliver_reply(owner, cust, data) {
     } catch (e) { await err(owner, "Order creation failed", e); }
   }
   if (boxed) reply = "";
-  // Customer changed their mind / ordered by mistake: cancel their waiting order
-  if (truthy(data.cancel_order)) {
-    try {
-      const co = await db.one("SELECT * FROM orders WHERE owner_id=? AND customer_id=? AND status='pending' ORDER BY id DESC LIMIT 1", [owner, cust.id]);
-      if (co) {
-        await db.run("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", [db.now(), co.id]);
-        await notify.alert(owner, "new_order", `Order ${co.order_no} cancelled by the customer`, `${cust.name}: ${String(data.reason || "customer asked to cancel").slice(0, 120)}`);
-        await db.log(owner, "info", "engine", `Order ${co.order_no} cancelled at the customer's request`, cust.name);
-      } else await db.log(owner, "warn", "engine", "Customer asked to cancel but no waiting order was found", cust.name);
-    } catch (e) { await db.log(owner, "warn", "engine", "Order cancel failed", S(e).slice(0, 200)); }
-  }
   let want = data.show_products || [];
   const shownSet = await cards_shown(owner, cust.id);
   if (!want.includes("all")) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });

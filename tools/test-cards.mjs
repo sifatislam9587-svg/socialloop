@@ -196,4 +196,26 @@ assert(!b.some((x) => x.message && x.message.quick_replies) && !b.some((x) => x.
 b = await say("f9", "Sabbir", { reply: "অর্ডার হয়ে গেছে", order: { items: [{ product: "Honey", qty: 1, price: 500 }], delivery_zone: "inside", name: "Sabbir", phone: "01712345678", address: "House 9 Road 2 Dhanmondi Dhaka" } });
 assert(!b.some((x) => x.message && x.message.attachment) && txtOf(b).includes("অর্ডার হয়ে গেছে"), "order box + invoice switched off -> plain AI text " + JSON.stringify(b.map((x) => x.message)));
 console.log("switches ok");
+// ===== cancel + corrected order, fake confirmation, tapped answers =====
+await db.set_setting(uid, "bot", { ...(await db.get_setting(uid, "bot")), ui: { cards: true, buttons: true, order_box: true, invoice_image: false } });
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+const FULL = (v, z) => ({ reply: "ok", buy_intent: true, order: { items: [{ product: "Trouser", variant: v, qty: 1, price: 0 }], delivery_zone: z, name: "Rafi", phone: "01811112222", address: "House 3 Road 4 Uttara Dhaka" } });
+b = await say("g1", "order", FULL("White / 32", "inside"));
+const o1 = await db.one("SELECT * FROM orders WHERE status='pending' ORDER BY id DESC LIMIT 1");
+assert(o1, "first order exists");
+b = await say("g2", "vul hoyeche, black 34 hobe", { ...FULL("Black / 34", "inside"), cancel_order: true });
+const pend2 = await db.q("SELECT * FROM orders WHERE status='pending'");
+const canc = await db.one("SELECT * FROM orders WHERE id=?", [o1.id]);
+assert(canc.status === "cancelled" && pend2.length === 1 && /Black/.test(pend2[0].items) && !/White/.test(pend2[0].items), "wrong order cancelled, corrected order separate " + JSON.stringify(pend2.map((x) => x.items)));
+assert(txtOf(b).some((x) => /বাতিল/.test(x)), "cancel note sent");
+console.log("cancel + corrected order ok");
+await db.run("UPDATE orders SET status='shipped'");
+b = await say("g3", "trouser nibo", { reply: "আপনার অর্ডার কনফার্ম হয়ে গেছে!", buy_intent: true });
+assert(!/কনফার্ম হয়ে/.test(txtOf(b).join()) && (await db.q("SELECT * FROM orders WHERE status='pending'")).length === 0, "fake confirm blocked " + txtOf(b));
+console.log("fake confirm blocked ok");
+await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+b = await say("g4", "trouser nibo", { reply: "ভালো পছন্দ! কোন রংটি নেবেন?", buy_intent: true, order_draft: { product: "Trouser" } });
+b = await say("g5", "Black", { reply: "কোন সাইজ লাগবে?", buy_intent: true });
+assert(qrOf(b).join() === "32,33,34", "tap captured without order_draft, size buttons " + qrOf(b));
+console.log("tap capture ok");
 process.exit(0);
