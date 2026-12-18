@@ -1,5 +1,5 @@
 /* Social Loop service worker — build __BUILD__ */
-const BUILD = 'v48-flow';
+const BUILD = 'v49-flow';
 const CACHE = 'sl-' + BUILD;
 const SHELL = ['/app', '/static/css/app.css', '/static/css/mobile.css', '/static/css/glass.css', '/static/js/theme.js', '/static/js/core.js', '/static/js/mobile.js', '/static/img/logo.svg', '/static/icons/icon-192.png'];
 

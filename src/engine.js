@@ -99,6 +99,7 @@ export async function upsert_customer(owner, conn, platform, ext_id, name = null
   const cid = await db.run(`INSERT INTO customers(owner_id,platform,external_id,conn_id,name,picture,status,source,created_at,updated_at,last_msg_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
     [owner, platform, ext_id, conn ? conn.id : null, name || `Customer ${String(ext_id).slice(-4)}`, picture, "lead", source || platform, t, t, t]);
+  await db.run("DELETE FROM settings WHERE owner_id=? AND key IN (?,?)", [owner, `cards_${cid}`, `draft_${cid}`]); // a re-used customer id must not inherit an old customer's memory
   c = await db.one("SELECT * FROM customers WHERE id=?", [cid]);
   await notify.emit(owner, "lead.created", public_customer(c));
   await notify.alert(owner, "new_lead", "New lead", `${c.name} via ${platform}`);
@@ -947,6 +948,7 @@ async function _deliver_reply(owner, cust, data) {
   let want = data.show_products || [];
   const shownSet = await cards_shown(owner, cust.id);
   if (!want.includes("all") && !data._explicit) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });
+  if ((data.show_products || []).length && !want.length) await db.log(owner, "info", "engine", "Cards skipped: already sent to this customer in this sale (they can ask 'কার্ড দিন' to get them again)", cust.name);
   const uiNow = ((await db.get_setting(owner, "bot")).ui) || {};
   const cards = (boxed || uiNow.cards === false) ? [] : await product_cards(owner, want, cust);
   if (reply) {

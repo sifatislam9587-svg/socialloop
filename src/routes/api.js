@@ -307,6 +307,7 @@ async function _wipe_conversation(owner, ids) {
       if (rel && !rel.startsWith("http") && !shared) { try { await storage.del(rel); } catch { /* ignore */ } }
     }
     await db.run("DELETE FROM messages WHERE customer_id=? AND owner_id=?", [cid, owner]);
+    await db.run("DELETE FROM settings WHERE owner_id=? AND key IN (?,?)", [owner, `cards_${cid}`, `draft_${cid}`]); // the chat memory (cards sent, unfinished order) goes with the chat
     await db.run("UPDATE jobs SET status='cancelled' WHERE customer_id=? AND status='pending'", [cid]);
     await db.run("UPDATE customers SET last_preview='', last_msg_at=0, unread=0 WHERE id=? AND owner_id=?", [cid, owner]);
   }

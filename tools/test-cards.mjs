@@ -283,4 +283,13 @@ await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
 b = await say("o2", "ei ta ki?", { reply: "শার্টগুলো খুব আরামদায়ক, প্রতিদিনের জন্য ভালো।" });
 assert(hasCard(b), "reply names only shirt -> card");
 console.log("misspelling card ok");
+// ===== a new customer that re-uses an old id must not inherit its card / draft memory =====
+const nextId = (await db.one("SELECT COALESCE(MAX(id),0)+1 n FROM customers")).n;
+await db.set_setting(uid, `cards_${nextId}`, [(await db.one("SELECT id FROM products WHERE name='Premium Shirt'")).id]);
+await db.set_setting(uid, `draft_${nextId}`, { product: "Trouser", option1: "White", _t: db.now() });
+await run(() => eng.on_inbound(conn, "facebook", "U-NEW", { mid: "z1", type: "text", text: "Shart lagto" }));
+assert(hasCard(fbBodies()), "new customer with a re-used id still gets the shirt card " + JSON.stringify(fbBodies().map((x) => x.message)).slice(0, 200));
+const dr = await db.get_setting(uid, `draft_${nextId}`, {});
+assert(!dr.option1 && dr.product !== "Trouser", "old draft of a re-used id must be wiped: " + JSON.stringify(dr));
+console.log("re-used id ok");
 process.exit(0);
