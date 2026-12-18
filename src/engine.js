@@ -713,6 +713,14 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       hit = hit.filter((x) => !shownN.has(Number(x.id))); // a product's card is sent only once per customer
       if (hit.length && hit.length <= 5) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
+    // first look at a product (cards go out): the text is only qualities - no colour / size / price / order questions (those come after "I want it")
+    const lastTx2 = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
+    if ((data.show_products || []).length && !truthy(data.buy_intent) && !truthy(data.order) && !/নিতে\s*চাই|নিব|নিবো|কিনব|অর্ডার|order|nibo|nite chai|confirm|কনফার্ম/i.test(lastTx2)) {
+      const sents = String(data.reply || "").split(/(?<=[।?!\n])\s*/u).map((x) => x.trim()).filter(Boolean);
+      const keep = sents.filter((x) => !/[?？]|রং|রঙ|কালার|colou?r|সাইজ|size|দাম|৳|টাকা|কয়টা|ওজন|পছন্দ|বেছে|নিতে\s*পারেন|অর্ডার|ঠিকানা|নম্বর/i.test(x));
+      data.reply = keep.length ? keep.join(" ") : "জি ভাই, আমাদের কাছে আছে। নিচে দেখে নিন।";
+      data.quick_replies = []; data.more = [];
+    }
   } catch { /* optional */ }
 
   // ---- ordered flow: item details (product / option / quantity / area) are settled BEFORE contact details
@@ -775,7 +783,7 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
     if (data && !generalQ && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
       const rp = String(data.reply || "");
       const lastTx = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
-      const optCtx = buying || !!draft.product || /রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model|কয়টা|quantity/i.test(lastTx);
+      const optCtx = true; // whenever the reply itself asks for colour / size / weight / quantity / area, the matching buttons go with it
       if (optCtx && /[?？]|কি|কী|কোন|নেবেন|চান|ki|ache|কোনটি|লাগবে/i.test(rp + " " + lastTx)) {
         const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
         const toks = (x) => `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
@@ -806,13 +814,23 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
           else if (askSize) { const a = _pick(draft.option1, g.o1); opts = g.o2For(a); }
           else if (askQty) opts = ["১টা", "২টা", "৩টা"];
           else if (askZone) opts = ["ঢাকার ভিতরে", "ঢাকার বাইরে"];
-          if (opts.length > 1 || (askQty || askZone) && opts.length) data.quick_replies = opts.slice(0, 10).map((x) => String(x).slice(0, 20));
+          if (opts.length > 1 || (askQty || askZone) && opts.length) { data.quick_replies = opts.slice(0, 10).map((x) => String(x).slice(0, 20)); if (!draft.product) draft = await merge_draft(owner, cust.id, { product: prod.name }); }
           else if (data.quick_replies.length && (askSize || askO1)) data.quick_replies = []; // never leave wrong (stale) buttons
         }
       }
     }
+    // payment method / yes-no questions get tap buttons too
+    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !generalQ) {
+      const rp2 = String(data.reply || "").trim();
+      const lastSent = (rp2.split(/(?<=[।?!\n])\s*/u).filter(Boolean).pop() || "");
+      if (/[?？]\s*$/.test(rp2) || /[?？]/.test(lastSent)) {
+        if (/পেমেন্ট|বিকাশ|নগদ|ক্যাশ\s*অন|payment|bkash/i.test(rp2)) data.quick_replies = ["ক্যাশ অন ডেলিভারি", "বিকাশ", "নগদ"];
+        else if (/আর\s*(কিছু|কোনো)|আরও\s*(কিছু|কোনো)|anything else|অন্য\s*(কিছু|কোনো)/i.test(lastSent)) data.quick_replies = ["হ্যাঁ, আরও নিব", "না, এটাই"];
+        else if (!/ঠিকানা|নম্বর|নাম\s*কি|নাম\s*কী|কোন\s|কোনটি|কত|কয়|কী\s*ধরন|কি\s*ধরন/i.test(lastSent) && /(করব|করবো|করি|নিবেন|নেবেন|চান|ঠিক\s*আছে|হবে|পাঠাব|পাঠাবো|দেব|দেবো|দিব|দিবো)\s*[?？]/i.test(lastSent)) data.quick_replies = ["হ্যাঁ", "না"];
+      }
+    }
     // the reply says "order confirmed" but no complete order was made -> never leave a fake confirmation
-    if (data && !data.order && !note && /(অর্ডার[^।\n]{0,25}(কনফার্ম|নিশ্চিত|সম্পন্ন|গ্রহণ)|কনফার্ম\s*(হয়েছে|করে\s*(দিয়েছি|ফেলেছি))|order\s*(is\s*)?confirmed)/i.test(String(data.reply || ""))) {
+    if (data && !data.order && !note && !/[?？]\s*$/.test(String(data.reply || "").trim()) && !/(করব|করবো|করতে\s*চান|করবেন)/.test(String(data.reply || "")) && /(অর্ডার[^।\n]{0,25}(কনফার্ম|নিশ্চিত|সম্পন্ন|গ্রহণ)|কনফার্ম\s*(হয়েছে|করে\s*(দিয়েছি|ফেলেছি))|order\s*(is\s*)?confirmed)/i.test(String(data.reply || ""))) {
       const again = await _generate_reply(owner, cust, pend, bot, "Your reply said the order is confirmed, but the \"order\" field is empty, so nothing was saved. Either fill the complete \"order\" (only if product, option, qty, area, name, phone and full address are all known) or ask for the ONE missing thing. Never say 'confirmed' without the order.");
       if (again) data = again;
       if (data && !data.order && /(কনফার্ম|নিশ্চিত|confirmed)/i.test(String(data.reply || ""))) {

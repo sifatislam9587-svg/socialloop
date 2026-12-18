@@ -237,4 +237,20 @@ const car9 = b.find((x) => x.message && x.message.attachment && x.message.attach
 assert(car9 && car9.message.attachment.payload.elements.some((e) => /Shirt/.test(e.title)) && !car9.message.attachment.payload.elements.some((e) => /৳|দাম/.test(e.subtitle || "")), "Bangla word -> shirt card, no price " + JSON.stringify(b.map((x) => x.message)).slice(0, 400));
 assert(!qrOf(b).length, "no option buttons while only browsing " + qrOf(b));
 console.log("general question / Bangla card ok");
+// ===== product word alone: qualities only + card, no colour question =====
+await db.run("DELETE FROM settings WHERE key LIKE 'draft_%' OR key LIKE 'cards_%'");
+b = await say("j1", "ট্রাউজার্স", { reply: "আমাদের ট্রাউজার্সগুলো বেশ আরামদায়ক ও সফট ফিনিশিংয়ের। আপনার কোন কালারটি পছন্দ?" });
+const car8 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
+assert(car8 && car8.message.attachment.payload.elements.some((e) => /Trouser/.test(e.title)), "trouser card " + JSON.stringify(b.map((x) => x.message)).slice(0, 300));
+assert(!/কালার/.test(txtOf(b).join()) && /আরামদায়ক/.test(txtOf(b).join()) && !qrOf(b).length, "qualities only " + txtOf(b));
+console.log("product word -> qualities + card ok");
+// ===== colour question without cards -> colour buttons; yes/no; payment =====
+await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+b = await say("k1", "ট্রাউজার্স", { reply: "আমাদের ট্রাউজার্সগুলো বেশ আরামদায়ক। আপনার কোন কালারটি পছন্দ?" });
+assert(qrOf(b).join() === "White,Black", "colour question, cards already sent -> colour buttons " + qrOf(b));
+b = await say("k2", "কনফার্ম", { reply: "সব ঠিক আছে। অর্ডারটি কনফার্ম করব?" });
+assert(qrOf(b).join() === "হ্যাঁ,না", "yes/no buttons " + qrOf(b) + JSON.stringify(txtOf(b)));
+b = await say("k3", "ok", { reply: "পেমেন্ট কীভাবে করবেন?" });
+assert(qrOf(b).includes("বিকাশ"), "payment buttons " + qrOf(b));
+console.log("colour / yes-no / payment buttons ok");
 process.exit(0);
