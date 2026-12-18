@@ -218,4 +218,13 @@ b = await say("g4", "trouser nibo", { reply: "ভালো পছন্দ! ক�
 b = await say("g5", "Black", { reply: "কোন সাইজ লাগবে?", buy_intent: true });
 assert(qrOf(b).join() === "32,33,34", "tap captured without order_draft, size buttons " + qrOf(b));
 console.log("tap capture ok");
+// ===== info questions about colour / size: buttons match the question =====
+await db.run("INSERT INTO products(owner_id,name,price,sku,images,variants,active,created_at,category) VALUES(?,?,?,?,?,?,1,?,?)", [uid, "Premium Shirt", 1200, "S1", "[]", JSON.stringify([{ color: "Brown", size: "M,L,XL,XXL" }, { color: "Navy", size: "M,L,XL" }, { color: "Olive", size: "L,XL" }]), db.now(), "Shirt"]);
+await db.run("DELETE FROM settings WHERE key LIKE 'draft_%' OR key LIKE 'cards_%'");
+const shirtId = (await db.one("SELECT id FROM products WHERE name='Premium Shirt'")).id; await db.set_setting(uid, `cards_${(await db.one("SELECT id FROM customers WHERE external_id='U1'")).id}`, [shirtId]);
+b = await say("h1", "Ki ki colour ar ache vai?", { reply: "শার্টগুলো ব্রাউন, নেভি এবং অলিভ কালারে পাওয়া যাচ্ছে। কোন কালারটি আপনার পছন্দ?" });
+assert(qrOf(b).join() === "Brown,Navy,Olive", "colour question -> colour buttons " + qrOf(b));
+b = await say("h2", "Size ki ki ache?", { reply: "শার্টগুলো এম, এল, এক্সএল সাইজে পেয়ে যাবেন। কোন সাইজটি লাগবে বলুন?", quick_replies: ["Brown", "Navy", "Olive"] });
+assert(qrOf(b).join() === "M,L,XL,XXL", "size question -> size buttons, no stale colours " + qrOf(b));
+console.log("colour/size info buttons ok");
 process.exit(0);

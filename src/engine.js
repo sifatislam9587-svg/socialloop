@@ -404,6 +404,8 @@ export const STYLE_RULES = `
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
+- FIRST question about a kind of product ("shirt ache?", "শার্ট আছে?"): start with a warm confirmation like a shop owner ("জি ভাই, আমাদের কাছে শার্ট আছে, প্রিমিয়াম কোয়ালিটির…") in ONE or TWO short lines, then ALWAYS put ALL matching product ids (max 5) in "show_products" so the cards follow. No colour / size buttons yet and no order questions: the customer is only looking.
+- Only when the customer says they want to take it ("নিব", "নিতে চাই", taps "এটি নিতে চাই") start the step-by-step order questions: ONE thing per message (colour/option -> size -> quantity -> area), each with tap buttons. If the customer only ASKS what colours / sizes exist ("ki ki colour ache?", "size ki ki ache?"), list them in the reply and give the matching buttons (colour question -> colour buttons, size question -> size buttons, never the other group), without starting the order.
 - A product's card is sent ONLY ONCE per customer: the first time they ask about or choose that product. After that, answer in text only for that product (the list "Product cards ALREADY shown" in "This customer" tells you which). A DIFFERENT product the customer asks about later gets its own card, once. Never put an already-shown id in "show_products".
 - BUTTONS (quick_replies) are for ANY time you ask the customer to pick from a small set: colour, size, weight/quantity pack, model, flavour, brand, category, which product, 1/2/3 pieces, inside/outside Dhaka, yes/no. Put the options (max 6, each max 20 chars, taken from the product data) in "quick_replies" and ask the question in "reply". A tap comes back as their message. Use them whenever the options are known; do not invent options.
 - If the customer already ordered and now wants MORE (another product or more quantity), put ONLY the new item(s) in "order" (the system adds them to the waiting order and sends one updated order box). Do not just say "added" without filling "order". Never write the order summary / totals / link yourself: the system sends one order box.
@@ -691,9 +693,9 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       const reply_text = String(data.reply || "");
       if (!hit.length && typed.length > 4 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
         const words = typed.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
-        const score = (x) => { const toks = `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+        const score = (x) => { const toks = `${x.name} ${x.category || ""} ${x.tags || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
           return words.some((w) => toks.some((t) => t === w || (w.length >= 3 && (t.startsWith(w) || w.startsWith(t)) && Math.min(t.length, w.length) >= 3))); };
-        hit = prods.filter(score).slice(0, 3);
+        hit = prods.filter(score).slice(0, 5);
       }
       // or the reply itself presents exactly one product by its full name (a details template) -> its card goes with it
       if (!hit.length && reply_text && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
@@ -703,7 +705,7 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       }
       const shownN = await cards_shown(owner, cust.id);
       hit = hit.filter((x) => !shownN.has(Number(x.id))); // a product's card is sent only once per customer
-      if (hit.length && hit.length <= 3) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
+      if (hit.length && hit.length <= 5) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
   } catch { /* optional */ }
 
@@ -750,19 +752,42 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (data) data.show_products = [];
       }
     }
-    // the reply asks for colour / size / weight / quantity / area but the AI gave no buttons -> add them from the product
-    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
+    // the reply asks for / lists colour, size, weight, quantity or area but the AI gave no (or wrong) buttons -> buttons from the product, matching what was asked
+    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
       const rp = String(data.reply || "");
-      if (/[?？]|কি|কী|কোন|নেবেন|চান/.test(rp)) {
+      const lastTx = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
+      if (/[?？]|কি|কী|কোন|নেবেন|চান|ki|ache|কোনটি|লাগবে/i.test(rp + " " + lastTx)) {
         const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
-        const named = prodsAll.filter((x) => _lc(rp).includes(_lc(x.name)));
-        const pn = draft.product || (named.length === 1 ? named[0].name : "");
-        if (pn || prodsAll.length === 1) {
-          const nx2 = await next_step(owner, { ...draft, product: pn || prodsAll[0].name });
-          const re = nx2.kind === "option1" || nx2.kind === "option2" ? /রং|কালার|রঙ|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|কোনটি|কোন\s|ধরন|মডেল|প্যাক|pack|ভ্যারিয়েন্ট|variant/i
-            : nx2.kind === "qty" ? /কয়টা|কতটা|কয়\s*(পিস|কেজি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i
-            : nx2.kind === "zone" ? /ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ডেলিভারি.*(কোথায়|এলাকা)|inside|outside/i : null;
-          if (re && re.test(rp) && nx2.options && nx2.options.length) data.quick_replies = nx2.options.slice(0, 8);
+        const toks = (x) => `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+        const mentions = (txt, x) => { const l = String(txt || "").toLowerCase(); return l.includes(_lc(x.name)) || toks(x).some((w) => w.length >= 4 && l.includes(w)); };
+        let prod = null;
+        const inRp = prodsAll.filter((x) => mentions(rp, x));
+        if (draft.product) prod = await _find_product(owner, draft.product, prodsAll);
+        if (!prod && inRp.length === 1) prod = inRp[0];
+        if (!prod) { // a product whose option values appear in the reply (e.g. the colours it lists)
+          const rl = rp.toLowerCase();
+          const byVal = prodsAll.filter((x) => { const g2 = variant_groups(x); return [...g2.o1, ...Object.values(g2.by).flat()].some((v) => v.length >= 3 && rl.includes(v.toLowerCase())); });
+          if (byVal.length === 1) prod = byVal[0];
+        }
+        if (!prod) { const sh = [...(await cards_shown(owner, cust.id))]; if (sh.length) prod = prodsAll.find((x) => Number(x.id) === sh[sh.length - 1]) || null; }
+        if (!prod) {
+          const recent = await db.q("SELECT text FROM messages WHERE customer_id=? AND text<>'' ORDER BY id DESC LIMIT 8", [cust.id]);
+          for (const m of recent) { const h = prodsAll.filter((x) => mentions(m.text, x)); if (h.length === 1) { prod = h[0]; break; } }
+        }
+        if (!prod && prodsAll.length === 1) prod = prodsAll[0];
+        if (prod) {
+          const g = variant_groups(prod);
+          const ask = (rp + " " + lastTx);
+          const askSize = /সাইজ|size|মাপ/i.test(ask), askO1 = /রং|রঙ|কালার|colou?r|ওজন|weight|কেজি|গ্রাম|মডেল|ধরন|প্যাক|pack|ভ্যারিয়েন্ট|variant|ফ্লেভার|flavou?r/i.test(ask);
+          const askQty = /কয়টা|কতটা|কয়\s*(পিস|কেজি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i.test(rp);
+          const askZone = /ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ডেলিভারি.*(কোথায়|এলাকা)/i.test(rp);
+          let opts = [];
+          if (askO1 && g.o1.length > 1 && !(askSize && /সাইজ|size/i.test(rp) && !/রং|কালার|colou?r/i.test(rp))) opts = g.o1;
+          else if (askSize) { const a = _pick(draft.option1, g.o1); opts = g.o2For(a); }
+          else if (askQty) opts = ["১টা", "২টা", "৩টা"];
+          else if (askZone) opts = ["ঢাকার ভিতরে", "ঢাকার বাইরে"];
+          if (opts.length > 1 || (askQty || askZone) && opts.length) data.quick_replies = opts.slice(0, 10).map((x) => String(x).slice(0, 20));
+          else if (data.quick_replies.length && (askSize || askO1)) data.quick_replies = []; // never leave wrong (stale) buttons
         }
       }
     }
