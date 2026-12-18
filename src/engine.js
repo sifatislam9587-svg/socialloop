@@ -12,6 +12,7 @@ import * as push from "./push.js";
 import * as scheduler from "./scheduler.js";
 import * as security from "./lib/security.js";
 import * as orders_public from "./orders_public.js";
+import { variant_groups, _lc, _pick } from "./variants.js";
 
 // \w / \b are ASCII-only in JS: use explicit Unicode classes (Python \w = letters, digits, underscore; no combining marks)
 const W = "[\\p{L}\\p{N}_]";
@@ -391,7 +392,7 @@ export const STYLE_RULES = `
 - Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
 - LISTEN FIRST. Read the customer's whole message (and the chat before it) and take what they say as the answer: if they already said the product, quantity, size, name, phone or address, NEVER ask for it again. Ask only for what is still missing, in ONE message.
-- Quantity: if they say "nibo / nite chai / order korbo" about a product and name no number, assume 1 and move on (mention "১টা" in the summary); never ask "কয়টা নেবেন?" as a separate step. If they state a quantity or unit (e.g. "1 kg", "২টা"), use exactly THAT for this order, never reuse an earlier order's size or amount. If the listing is in a different unit/size than they ask (e.g. listed 500g, they want 1 kg) say the listed size and price and quote the right total (e.g. 2 x 500g), or ask once if truly unclear.
+- Quantity and options: if the customer already said them (e.g. "2 ta", "1 kg", "white 32"), use exactly THAT and do not ask again; if not said, ask with buttons. Never reuse an earlier order's size or amount. If the listing is in a different unit/size than they ask (e.g. listed 500g, they want 1 kg) say the listed size and price and quote the right total (e.g. 2 x 500g), or ask once if truly unclear.
 - Be a closer, not a clerk: after an answer, take the natural next step (suggest the best-fit item, mention a real benefit, give one clear next action). Never end with a vague "আর কিছু জানতে চাইলে বলুন" when you can move the sale forward. Never pester: one question at a time.
 - Handle doubts like a pro: price objection -> value first; "pore janabo" -> polite, no pressure; unsure -> one short helpful comparison.
 - Use "more" for a quick second message only when it really reads better (e.g. answer, then a separate short question). Usually one message is enough.
@@ -422,7 +423,7 @@ export const STYLE_RULES = `
 
 ## TAKING AN ORDER (professional flow)
 The order sheet needs ONLY: name, phone number, full delivery address, product (with variant if any) and quantity. NEVER ask for email or anything else.
-0. NEVER put anything in "order" until you have: the product (with the variant/size/colour if the product has options), the quantity, the customer's name, a valid phone number and a full delivery address. If any is missing, ask for it (buttons for options) and leave "order" null. The system rejects incomplete orders.
+0. STRICT ORDER OF QUESTIONS, one at a time, each with buttons when options exist: (a) which product, (b) its options (colour / weight / model / size ... exactly as in the product data), (c) quantity, (d) delivery area (inside / outside Dhaka) when the shop has delivery charges, and ONLY THEN (e) name, phone number and full address together. NEVER ask for name/phone/address before (a)-(d) are settled. Keep "order_draft" updated every reply. Leave "order" null until everything is known. The system rejects incomplete orders.
 1. The moment the customer shows buying intent ("order korbo", "nibo", "confirm", "kinbo"...), do NOT ask "do you want to confirm?". First settle the product details that are still open (variant/size/colour), then go to collecting contact details.
 2. Send ONE neat message asking for all MISSING details together, as a short fill-in list, e.g. (adapt the language to the customer):
    "অর্ডারটি সম্পন্ন করতে দয়া করে তথ্যগুলো দিন
@@ -452,10 +453,12 @@ Return ONE valid, compact JSON object and nothing else (no markdown, no text out
  "send_product_images": [],        // product ids whose photo to send (max 1), ONLY if the customer asked for a photo or is deciding on one product
  "quick_replies": [],              // tap-buttons (max 6, each <=20 chars) ONLY for a general product/category question; otherwise []
  "show_products": [],              // product ids (max 10) to show as a card carousel, per the rules above; otherwise []
+ "buy_intent": false,              // true when the customer wants to buy / order (now or in this chat so far)
+ "order_draft": {"product": "", "option1": "", "option2": "", "qty": null, "zone": ""},  // everything the customer has chosen so far for the order, cumulative: product name, option1 (colour/weight/model...), option2 (size...), quantity, zone ("inside"/"outside" Dhaka). Empty if unknown. Fill it EVERY reply.
  "more": [],                       // optional 1-2 extra SHORT messages sent right after "reply" (use only when one message is not enough, e.g. answer + next question)
  "cancel_order": false,            // true ONLY if the customer clearly wants to cancel / ordered by mistake an order that is still waiting (see "This customer")
  "customer": {"name": null, "phone": null, "address": null, "interest": null},  // fill only what the customer told you
- "order": null,                    // or {"items":[{"product":"name","variant":"e.g. Red / L","qty":1,"price":0}],"name":"","phone":"","address":"","delivery_charge":0,"discount":0,"note":""} — ONLY after the customer confirmed
+ "order": null,                    // or {"items":[{"product":"name","variant":"e.g. White / 32","qty":1,"price":0}],"name":"","phone":"","address":"","delivery_zone":"inside|outside","discount":0,"note":""} — ONLY after the customer confirmed
  "followup_at": null,              // "YYYY-MM-DD HH:MM" (shop local time) if the customer promised to reply at a specific time (e.g. "I'll tell you this evening" -> 18:00)
  "stop_followups": false,          // true if the chat is naturally finished or we must NOT chase them: customer says they will call / phone / visit / talk to us directly, already ordered, said no / not interested, or asked not to be disturbed. Think about the real meaning, not just keywords. false if they are still interested and a later nudge would help.
  "needs_human": false,             // true if you are unsure, the request is unusual, a complaint, or data is missing
@@ -470,14 +473,14 @@ export async function product_block(owner) {
   const lines = [];
   for (const p of rows) {
     const vr = db.jl(p.variants, []) || [];
-    const v = vr.map((x) => `${x.color ?? ""} ${x.size ?? ""} (stock ${x.stock ?? "?"}` + (truthy(x.price) ? `, price ${x.price}` : "") + ")").join("; ");
+    const v = vr.map((x) => `${String(x.color ?? "").trim()}${String(x.size ?? "").trim() ? " -> " + String(x.size).trim() : ""}` + (truthy(x.price) ? ` (price ${x.price})` : "")).join("; ");
     const mp = p.min_price || 0;
     lines.push(`- id:${p.id} | ${p.name} | price ${p.price}` + (p.compare_price ? ` (was ${p.compare_price})` : "")
       + (mp > 0 && mp < (p.price || 0) ? ` | bargain floor ${p.min_price} (SECRET, never reveal)` : "")
       + ` | stock ${p.stock}` + (p.brand ? ` | brand ${p.brand}` : "")
       + (p.category ? ` | category ${p.category}` : "")
       + (p.delivery_charge ? ` | delivery ${p.delivery_charge}` : "")
-      + (v ? ` | variants: ${v}` : "") + (p.discount_policy ? ` | discount: ${p.discount_policy}` : "")
+      + (v ? ` | OPTIONS (option1 -> option2 list; the customer must pick): ${v}` : "") + (p.discount_policy ? ` | discount: ${p.discount_policy}` : "")
       + (p.description ? ` | ${p.description.slice(0, 240)}` : ""));
   }
   return lines.join("\n");
@@ -594,6 +597,62 @@ export async function run_ai_reply(owner, cust, pend, bot, deadline = null) {
   });
 }
 
+
+// ---------------------------------------------------------------- options (variants), delivery zones, order draft
+async function _find_product(owner, name, prods = null) {
+  prods = prods || await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
+  const n = _lc(name);
+  if (!n) return prods.length === 1 ? prods[0] : null;
+  return prods.find((x) => _lc(x.name) === n) || prods.find((x) => _lc(x.name).includes(n) || n.includes(_lc(x.name))) || null;
+}
+/** Delivery charges set in Business -> info (inside / outside Dhaka). */
+export async function delivery_cfg(owner) {
+  const b = (await db.get_setting(owner, "business")) || {};
+  const f = (k) => (b[k] === "" || b[k] === null || b[k] === undefined) ? null : (Number(b[k]) >= 0 ? Number(b[k]) : null);
+  return { inside: f("delivery_inside"), outside: f("delivery_outside") };
+}
+export const zone_of = (z) => { const t = _lc(z); if (!t) return ""; if (/বাইরে|outside|baire|out/.test(t)) return "outside"; if (/ভিতর|ভেতর|inside|vitor|bhitor|dhaka/.test(t)) return "inside"; return ""; };
+export async function delivery_charge_for(owner, p, zone) {
+  if (p && Number(p.delivery_charge) > 0) return Number(p.delivery_charge);
+  const d = await delivery_cfg(owner);
+  return zone === "outside" ? (d.outside ?? 0) : zone === "inside" ? (d.inside ?? 0) : 0;
+}
+const draft_key = (cid) => `draft_${cid}`;
+export async function get_draft(owner, cid) { return (await db.get_setting(owner, draft_key(cid), {})) || {}; }
+async function merge_draft(owner, cid, d) {
+  const cur = await get_draft(owner, cid);
+  if (!d || typeof d !== "object" || Array.isArray(d)) return cur;
+  const nx = { ...cur };
+  const pn = String(d.product || "").trim();
+  if (pn && _lc(pn) !== _lc(cur.product)) { nx.product = pn; delete nx.option1; delete nx.option2; delete nx.qty; }
+  for (const k of ["option1", "option2"]) if (String(d[k] ?? "").trim()) nx[k] = String(d[k]).trim();
+  if (Number(d.qty) > 0) nx.qty = Math.min(Math.trunc(Number(d.qty)), 99);
+  const z = zone_of(d.zone); if (z) nx.zone = z;
+  await db.set_setting(owner, draft_key(cid), nx);
+  return nx;
+}
+export const clear_draft = (owner, cid) => db.set_setting(owner, draft_key(cid), {});
+/** The next thing to find out before an order can be taken: product -> options -> quantity -> delivery area -> contact details. */
+export async function next_step(owner, draft) {
+  const prods = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 60", [owner]);
+  const p = await _find_product(owner, draft.product, prods);
+  if (!p) return { kind: "product", options: prods.slice(0, 6).map((x) => x.name.slice(0, 20)), ask: "কোন পণ্যটি নিতে চান?" };
+  const g = variant_groups(p);
+  let a = "";
+  if (g.o1.length > 1) { a = _pick(draft.option1, g.o1); if (!a) return { kind: "option1", p, options: g.o1.map((x) => x.slice(0, 20)).slice(0, 10), ask: `${p.name}-এর কোনটি নিতে চান?` }; }
+  else a = g.o1[0] || "";
+  const l2 = g.o2For(a);
+  let b = "";
+  if (l2.length > 1) { b = _pick(draft.option2, l2); if (!b) return { kind: "option2", p, options: l2.map((x) => x.slice(0, 20)).slice(0, 10), ask: "কোনটি নেবেন?" }; }
+  else b = l2[0] || "";
+  if (!(Number(draft.qty) > 0)) return { kind: "qty", p, a, b, options: ["১টা", "২টা", "৩টা"], ask: "কয়টা নেবেন?" };
+  const dc = await delivery_cfg(owner);
+  if ((dc.inside !== null || dc.outside !== null) && !(Number(p.delivery_charge) > 0) && !draft.zone) return { kind: "zone", p, a, b, options: ["ঢাকার ভিতরে", "ঢাকার বাইরে"], ask: "ডেলিভারি ঢাকার ভিতরে নাকি বাইরে?" };
+  return { kind: "contact", p, a, b };
+}
+const GENERAL_Q_RE = /(কি\s*কি|কী\s*কী|ki\s*ki|কি\s*আছে|কী\s*আছে|ki\s*ache|what\s+(do|products)|products?\s*(list|ache|ase)|প্রোডাক্ট|পণ্য|পন্য|collection)/iu;
+const _CONTACT_ASK = /ফোন|মোবাইল|নম্বর|ঠিকানা|নাম\s*[:：]|phone|address|mobile/i;
+
 const cards_key = (cid) => `cards_${cid}`;
 /** product ids whose card this customer already received */
 export async function cards_shown(owner, cid) { return new Set(((await db.get_setting(owner, cards_key(cid), [])) || []).map((x) => Number(x))); }
@@ -645,6 +704,49 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       if (hit.length && hit.length <= 3) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
   } catch { /* optional */ }
+
+  // ---- ordered flow: item details (product / option / quantity / area) are settled BEFORE contact details
+  try {
+    const bot_ui = (bot.ui || {});
+    let dd = (data.order_draft && typeof data.order_draft === "object") ? { ...data.order_draft } : {};
+    const o0 = data.order && typeof data.order === "object" && Array.isArray(data.order.items) ? data.order.items[0] : null;
+    if (o0) { // an order the AI wrote also tells us what was chosen
+      if (!dd.product) dd.product = o0.product || o0.name;
+      if (!(Number(dd.qty) > 0) && Number(o0.qty) > 0) dd.qty = o0.qty;
+      if (!dd.option1 && o0.variant) { dd.option1 = o0.variant; dd.option2 = o0.variant; }
+      if (!dd.zone && data.order.delivery_zone) dd.zone = data.order.delivery_zone;
+    }
+    const draft = await merge_draft(owner, cust.id, dd);
+    const buying = truthy(data.buy_intent) || (data.order && typeof data.order === "object" && truthy(data.order.items));
+    if (buying) {
+      let nx = await next_step(owner, draft);
+      if (nx.kind !== "contact") {
+        const asksContact = _CONTACT_ASK.test(String(data.reply || "")) || (data.order && truthy(data.order.items));
+        if (asksContact && !note) {
+          const again = await _generate_reply(owner, cust, pend, bot, `Order flow: the next thing to ask is ONLY "${nx.ask}"` + (nx.options && nx.options.length ? ` (the customer taps one of: ${nx.options.join(" / ")})` : "") +
+            `. Do NOT ask for name, phone or address yet and do NOT fill "order". Ask it naturally in one short friendly message.`);
+          if (again) { data = again; nx = await next_step(owner, await get_draft(owner, cust.id)); }
+        }
+        if (data && nx.kind !== "contact" && (_CONTACT_ASK.test(String(data.reply || "")) || !String(data.reply || "").trim() || (data.order && truthy(data.order.items)))) {
+          data.reply = nx.ask; data.order = null; data.more = [];
+        }
+        if (data && !data.quick_replies.length && nx.options && nx.options.length) data.quick_replies = nx.options.slice(0, 6);
+        if (data) data.show_products = [];
+      }
+    }
+    // customer asks "what do you have?" and the AI forgot the buttons -> product names as buttons
+    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
+      const lastIn = [...pend].reverse().find((m) => m.text);
+      if (lastIn && GENERAL_Q_RE.test(String(lastIn.text))) {
+        const prods = await db.q("SELECT name,category FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 40", [owner]);
+        const cats = [...new Set(prods.map((x) => String(x.category || "").trim()).filter(Boolean))];
+        const names = prods.map((x) => x.name);
+        data.quick_replies = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6).map((x) => String(x).slice(0, 20));
+      }
+    }
+    if (data && bot_ui.buttons === false) data.quick_replies = [];
+  } catch (e) { await db.log(owner, "warn", "engine", "Order-flow check failed", S(e).slice(0, 200)); }
+  if (data === null || data === undefined) return null;
   // user could have answered while we were thinking -> stay silent
   if (!(await pending_inbound(cust.id)).length) return null;
   return data;
@@ -698,13 +800,17 @@ async function _deliver_reply(owner, cust, data) {
     const gaps = await order_gaps(owner, cust, order);
     if (gaps.missing.length) { // never confirm an order with missing details: ask for exactly what is missing
       await db.log(owner, "warn", "ai", "Order held back: details missing (" + gaps.missing.join(", ") + ")", cust.name);
-      reply = "অর্ডারটি কনফার্ম করতে আমার আরও একটু তথ্য লাগবে:\n" + gaps.missing.map((m) => "• " + m).join("\n") + "\nএগুলো দিয়ে দিলেই অর্ডার কনফার্ম করে দিচ্ছি।";
+      reply = gaps.stage === "items"
+        ? (gaps.missing.length === 1 ? gaps.missing[0] + "?" : "অর্ডারের জন্য একটু জানা দরকার:\n" + gaps.missing.map((m) => "• " + m).join("\n"))
+        : "অর্ডারটি কনফার্ম করতে আপনার তথ্যগুলো দিন:\n" + gaps.missing.map((m) => "• " + m).join("\n") + "\nএগুলো দিলেই অর্ডার কনফার্ম করে দিচ্ছি।";
       data.quick_replies = gaps.options.slice(0, 6);
       data.show_products = []; data.more = [];
     } else try {
       const o = await create_order(owner, cust, order, "ai");
       const bot2 = await db.get_setting(owner, "bot");
-      if (o && bot2.order_card !== false) { await send_order_card(owner, cust, o); boxed = true; }
+      await clear_draft(owner, cust.id);
+      const ui = bot2.ui || {};
+      if (o && (ui.order_box !== false || ui.invoice_image !== false)) { boxed = await send_order_card(owner, cust, o, ui); }
     } catch (e) { await err(owner, "Order creation failed", e); }
   }
   if (boxed) reply = "";
@@ -722,9 +828,10 @@ async function _deliver_reply(owner, cust, data) {
   let want = data.show_products || [];
   const shownSet = await cards_shown(owner, cust.id);
   if (!want.includes("all")) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });
-  const cards = boxed ? [] : await product_cards(owner, want, cust);
+  const uiNow = ((await db.get_setting(owner, "bot")).ui) || {};
+  const cards = (boxed || uiNow.cards === false) ? [] : await product_cards(owner, want, cust);
   if (reply) {
-    const qrs = cards.length ? [] : (data.quick_replies || []);
+    const qrs = (cards.length || uiNow.buttons === false) ? [] : (data.quick_replies || []);
     try { await send_out(owner, cust, "text", reply, null, "ai", null, qrs.length ? { quick_replies: qrs } : null); }
     catch (e) { // buttons are a bonus: if the platform refuses them, still deliver the plain text
       if (!qrs.length || !isChannelError(e)) throw e;
@@ -1272,29 +1379,55 @@ export async function product_cards(owner, ids, cust = null) {
 
 const _BDPHONE = /(?:\+?88)?(01[3-9]\d{8})/;
 const _dig = (x) => String(x || "").replace(/[০-৯]/g, (c) => "০১২৩৪৫৬৭৮৯".indexOf(c)).replace(/[\s\-]/g, "");
-/** What is still missing before an order may be created? (name, valid phone, full address, size/colour when the product has options) */
+/** Fill in what the customer already chose (options from the draft, variant price, delivery area -> charge). Item details first, contact details after. */
 export async function order_gaps(owner, cust, order) {
-  const missing = [], options = [];
+  const draft = await get_draft(owner, cust.id);
+  const prods = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
+  const items = Array.isArray(order.items) ? order.items : [];
+  const dcfg = await delivery_cfg(owner);
+  const zoneConfigured = dcfg.inside !== null || dcfg.outside !== null;
+  const zone = zone_of(order.delivery_zone) || draft.zone || "";
+  const item_missing = [], options = [];
+  let anyP = null, needZone = false;
+  for (const it of items) {
+    const p = await _find_product(owner, it.product || it.name, prods);
+    it.product = it.product || it.name;
+    if (!(Number(it.qty) > 0)) it.qty = Number(draft.qty) > 0 ? Number(draft.qty) : 0;
+    if (!(Number(it.qty) > 0)) { item_missing.push("কয়টা নেবেন"); if (!options.length) options.push("১টা", "২টা", "৩টা"); }
+    if (!p) continue;
+    anyP = anyP || p; it.product = p.name;
+    if (!(Number(p.delivery_charge) > 0)) needZone = true;
+    const g = variant_groups(p);
+    const given = String(it.variant || "");
+    const same = _lc(draft.product) === _lc(p.name);
+    let a = g.o1.length > 1 ? (_pick(given.split(/[\/,]/)[0], g.o1) || g.o1.find((x) => _lc(given).includes(_lc(x))) || (same ? _pick(draft.option1, g.o1) : "")) : (g.o1[0] || "");
+    const l2 = g.o2For(a);
+    let b = l2.length > 1 ? (l2.find((x) => _lc(given).split(/[\s\/,]+/).includes(_lc(x))) || l2.find((x) => _lc(given).includes(_lc(x))) || (same ? _pick(draft.option2, l2) : "")) : (l2[0] || "");
+    if (g.o1.length > 1 && !a) { item_missing.push(`${p.name}: কোনটি নিতে চান`); g.o1.forEach((x) => options.push(x.slice(0, 20))); continue; }
+    if (l2.length > 1 && !b) { item_missing.push(`${p.name}: কোনটি নেবেন`); l2.forEach((x) => options.push(x.slice(0, 20))); continue; }
+    if (g.has) it.variant = [a, b].filter(Boolean).join(" / ");
+    if (!(Number(it.price) > 0)) it.price = g.priceOf(a, b) || Number(p.price) || 0;
+  }
+  if (!item_missing.length && zoneConfigured && needZone && !zone) { item_missing.push("ডেলিভারি ঢাকার ভিতরে নাকি বাইরে"); options.push("ঢাকার ভিতরে", "ঢাকার বাইরে"); }
+  if (item_missing.length) return { missing: item_missing, options: [...new Set(options)], stage: "items" };
+  // item details complete -> delivery charge from the area, then contact details
+  order.delivery_zone = zone;
+  if (zone || (zoneConfigured && !needZone)) {
+    const dc = await delivery_charge_for(owner, anyP, zone);
+    if (dc || zoneConfigured || (anyP && Number(anyP.delivery_charge) > 0)) order.delivery_charge = dc;
+  }
+  if (zone) order.note = [order.note, zone === "outside" ? "Outside Dhaka" : "Inside Dhaka"].filter(Boolean).join(" · ");
+  const missing = [];
   const nm = String(order.name || (cust.name && !String(cust.name).startsWith("Customer ") ? cust.name : "") || "").trim();
   if (nm.length < 2) missing.push("আপনার নাম");
   if (!_BDPHONE.test(_dig(order.phone || cust.phone))) missing.push("মোবাইল নম্বর (১১ ডিজিট)");
   if (String(order.address || cust.address || "").trim().length < 10) missing.push("পূর্ণ ঠিকানা (এলাকা, থানা, জেলা)");
-  const items = Array.isArray(order.items) ? order.items : [];
-  if (!items.length) missing.push("কোন পণ্য কয়টা নেবেন");
-  for (const it of items) {
-    const pn = String(it.product || it.name || "").trim();
-    const p = pn ? await db.one("SELECT name,variants FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?) AND active=1", [owner, pn]) : null;
-    const labels = p ? (db.jl(p.variants, []) || []).map((v) => [v.color, v.size].filter(Boolean).join(" ").trim()).filter(Boolean) : [];
-    if (labels.length > 1 && !String(it.variant || "").trim()) {
-      missing.push(`${p.name}: কোন কালার/সাইজ নেবেন`);
-      for (const l of labels) if (!options.includes(l.slice(0, 20))) options.push(l.slice(0, 20));
-    }
-  }
-  return { missing, options };
+  if (!items.length) missing.push("কোন পণ্য নেবেন");
+  return { missing, options: [], stage: "contact" };
 }
 
 /** The order as ONE neat box (all details, "order status" button underneath) followed by the invoice picture. */
-export async function send_order_card(owner, cust, o) {
+export async function send_order_card(owner, cust, o, ui = {}) {
   const link = await orders_public.order_link(o.id);
   const items = (o.items || []).map((i) => `• ${i.name}${i.variant ? " (" + i.variant + ")" : ""} × ${i.qty}  ৳${fmtG(Number(i.qty || 1) * Number(i.price || 0))}`).join("\n");
   const dc = Number(o.delivery_charge) || 0, dis = Number(o.discount) || 0;
@@ -1303,12 +1436,14 @@ export async function send_order_card(owner, cust, o) {
     `💰 মোট: ৳${fmtG(o.total)}${dc ? "" : " + ডেলিভারি"} (ক্যাশ অন ডেলিভারি)`, "",
     `👤 ${o.name || "-"}`, `📞 ${o.phone || "-"}`, `📍 ${String(o.address || "-").slice(0, 120)}`, "", "শীঘ্রই পৌঁছে দেওয়া হবে। ধন্যবাদ!"];
   const extra = link ? { buttons: [{ title: "অর্ডারের অবস্থা", url: link }] } : null;
-  await send_out(owner, cust, "text", lines.join("\n"), null, "ai", null, extra);
-  if (!link) return;
+  const boxOn = ui.order_box !== false;
+  if (boxOn) await send_out(owner, cust, "text", lines.join("\n"), null, "ai", null, extra);
+  if (!link || ui.invoice_image === false) return boxOn;
   try { // a real PNG of the invoice (screenshot of our order page, stored here, sent as a normal photo)
     const rel = await orders_public.invoice_png(o);
     await send_out(owner, cust, "image", "", rel, "ai");
-  } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture could not be made (the order box was still sent)", S(e).slice(0, 200)); }
+  } catch (e) { await db.log(owner, "warn", "engine", "Invoice picture could not be made" + (boxOn ? " (the order box was still sent)" : ""), S(e).slice(0, 200)); }
+  return boxOn;
 }
 /** Order placed on the product web page. */
 export const web_order_confirm = send_order_card;

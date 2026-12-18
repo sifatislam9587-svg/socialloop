@@ -131,7 +131,7 @@ b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.mess
 console.log("card once per product ok");
 // 5c) incomplete order is NOT confirmed
 await db.run("UPDATE orders SET status='cancelled'");
-calls.length = 0; AIOUT = { reply: "অর্ডার কনফার্ম!", order: { items: [{ product: "Honey", qty: 1, price: 500 }], name: "Sabbir", phone: "123", address: "Dhaka" } };
+calls.length = 0; AIOUT = { reply: "অর্ডার কনফার্ম!", order: { items: [{ product: "Honey", qty: 1, price: 500 }], delivery_zone: "inside", name: "Sabbir", phone: "123", address: "Dhaka" } };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6d", type: "text", text: "nibo" }));
 b = fbBodies(); assert(!b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button"), "no order box for incomplete info");
 assert(b.some((x) => x.message && /মোবাইল নম্বর/.test(x.message.text || "") && /ঠিকানা/.test(x.message.text)), "should ask for missing info " + JSON.stringify(b.map((x) => x.message)));
@@ -160,4 +160,40 @@ assert(ok.status === 200 && /\/o\//.test(oj.url), "web order " + JSON.stringify(
 b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button" && /Karim/.test(x.message.attachment.payload.text)), "web order box");
 assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.type === "image"), "web invoice image");
 console.log("web order ok ->", oj.url);
+// ===== ordered flow with options / quantity / delivery area =====
+await db.run("INSERT INTO products(owner_id,name,price,sku,images,variants,active,created_at) VALUES(?,?,?,?,?,?,1,?)", [uid, "Trouser", 900, "T1", "[]", JSON.stringify([{ color: "White", size: "32,33,34" }, { color: "Black", size: "32,33,34", price: 950 }]), db.now()]);
+const bz = await db.get_setting(uid, "business"); bz.delivery_inside = 60; bz.delivery_outside = 120; await db.set_setting(uid, "business", bz);
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+const qrOf = (bb) => { const m = bb.find((x) => x.message && x.message.quick_replies); return m ? m.message.quick_replies.map((q) => q.title) : []; };
+const txtOf = (bb) => bb.map((x) => x.message && x.message.text).filter(Boolean);
+const say = async (mid, text, out) => { calls.length = 0; AIOUT = out; await run(() => eng.on_inbound(conn, "facebook", "U1", { mid, type: "text", text })); return fbBodies(); };
+b = await say("f1", "ami trouser nite chai", { reply: "অর্ডারের জন্য নাম, ফোন নম্বর ও ঠিকানা দিন", buy_intent: true, order_draft: { product: "Trouser" } });
+assert(qrOf(b).join() === "White,Black" && /কোনটি নিতে চান/.test(txtOf(b).join()) && !/ঠিকানা/.test(txtOf(b).join()), "step 1 option buttons, contact NOT asked " + JSON.stringify(b.map((x) => x.message)));
+b = await say("f2", "white", { reply: "ঠিকানা দিন", buy_intent: true, order_draft: { product: "Trouser", option1: "White" } });
+assert(qrOf(b).join() === "32,33,34", "step 2 size buttons " + qrOf(b));
+b = await say("f3", "33", { reply: "ফোন নম্বর দিন", buy_intent: true, order_draft: { product: "Trouser", option1: "White", option2: "33" } });
+assert(qrOf(b).join() === "১টা,২টা,৩টা", "step 3 qty buttons " + qrOf(b));
+b = await say("f4", "2", { reply: "নাম দিন", buy_intent: true, order_draft: { product: "Trouser", option1: "White", option2: "33", qty: 2 } });
+assert(qrOf(b).join() === "ঢাকার ভিতরে,ঢাকার বাইরে", "step 4 zone buttons " + qrOf(b));
+b = await say("f5", "baire", { reply: "আপনার নাম, ফোন নম্বর ও পূর্ণ ঠিকানা দিন", buy_intent: true, order_draft: { product: "Trouser", option1: "White", option2: "33", qty: 2, zone: "outside" } });
+assert(/ঠিকানা/.test(txtOf(b).join()) && qrOf(b).length === 0, "step 5: contact details may be asked now " + JSON.stringify(b.map((x) => x.message)));
+console.log("step-by-step order flow ok");
+// full order -> box with outside-Dhaka delivery
+b = await say("f6", "Sabbir, 01712345678, House 9 Road 2 Dhanmondi Dhaka", { reply: "ok", buy_intent: true, order: { items: [{ product: "Trouser", variant: "White / 33", qty: 2, price: 0 }], delivery_zone: "outside", name: "Sabbir", phone: "01712345678", address: "House 9 Road 2 Dhanmondi Dhaka" } });
+const bx = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button");
+assert(bx && /Trouser/.test(bx.message.attachment.payload.text) && /৳120/.test(bx.message.attachment.payload.text) && /White \/ 33/.test(bx.message.attachment.payload.text), "order box with option + outside delivery " + (bx && bx.message.attachment.payload.text));
+console.log("order with options + delivery zone ok");
+// general question, AI forgot the buttons -> product names added
+await db.run("UPDATE orders SET status='shipped'");
+b = await say("f7", "apnader kache ki ki product ache?", { reply: "আমাদের কাছে মধু, নাটস ও ট্রাউজার আছে।" });
+assert(qrOf(b).length >= 2, "fallback product buttons " + JSON.stringify(b.map((x) => x.message)));
+console.log("fallback product buttons ok");
+// Bot Control switches
+const bt = await db.get_setting(uid, "bot"); bt.ui = { cards: false, buttons: false, order_box: false, invoice_image: false }; await db.set_setting(uid, "bot", bt);
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
+b = await say("f8", "Honey dekhan", { reply: "এই নিন", show_products: [1], quick_replies: ["A", "B"] });
+assert(!b.some((x) => x.message && x.message.quick_replies) && !b.some((x) => x.message && x.message.attachment), "cards + buttons switched off");
+b = await say("f9", "Sabbir", { reply: "অর্ডার হয়ে গেছে", order: { items: [{ product: "Honey", qty: 1, price: 500 }], delivery_zone: "inside", name: "Sabbir", phone: "01712345678", address: "House 9 Road 2 Dhanmondi Dhaka" } });
+assert(!b.some((x) => x.message && x.message.attachment) && txtOf(b).includes("অর্ডার হয়ে গেছে"), "order box + invoice switched off -> plain AI text " + JSON.stringify(b.map((x) => x.message)));
+console.log("switches ok");
 process.exit(0);

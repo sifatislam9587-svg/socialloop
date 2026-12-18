@@ -5,6 +5,7 @@ import * as security from "./lib/security.js";
 import * as channels from "./channels.js";
 import * as storage from "./lib/storage.js";
 import { env } from "./lib/runtime.js";
+import { variant_groups } from "./variants.js";
 
 const te = new TextEncoder();
 async function hmac(msg) {
@@ -140,6 +141,11 @@ export async function render_product_page(p, cid = 0) {
   const desc = esc(p.description || "").replace(/\n/g, "<br>");
   const ref = (await product_link(p.id, cid)).split("/p/")[1] || "";
   const dc = Number(p.delivery_charge) || 0;
+  const bz = (await db.get_setting(p.owner_id, "business")) || {};
+  const zv = (k) => (bz[k] === "" || bz[k] === null || bz[k] === undefined || isNaN(Number(bz[k]))) ? null : Number(bz[k]);
+  const ZIN = dc > 0 ? dc : zv("delivery_inside"), ZOUT = dc > 0 ? dc : zv("delivery_outside");
+  const g = variant_groups(p);
+  const VG = { o1: g.o1, by: g.by, rows: (db.jl(p.variants, []) || []).map((v) => ({ a: String(v.color || "").trim(), bs: String(v.size || "").split(/[,،|]/).map((x) => x.trim()).filter(Boolean), price: Number(v.price) || 0 })) };
   const logo = si.logo.startsWith("http") ? si.logo : (base || "") + si.logo;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(p.name)} — ${esc(si.name)}</title><meta name="robots" content="noindex">
@@ -160,6 +166,7 @@ body{padding:0 0 92px;background:#eef2ff}.card{border-radius:0 0 22px 22px;max-w
 .sh-top{display:flex;gap:12px;align-items:center}.sh-top img{width:56px;height:56px;border-radius:12px;object-fit:cover}.sh-top b{display:block}.x{margin-left:auto;border:0;background:#eef2ff;width:36px;height:36px;border-radius:50%;font-size:18px;cursor:pointer}
 .qty{display:flex;align-items:center;gap:6px;border:1.5px solid #dfe5fb;border-radius:14px;padding:4px}.qty button{width:34px;height:34px;border:0;background:#eef2ff;border-radius:10px;font-size:18px;cursor:pointer}.qty span{min-width:26px;text-align:center;font-weight:700}
 .fl{display:block;font-size:13px;color:#55608a;margin:12px 0 5px;font-weight:600}.in{width:100%;border:1.5px solid #dfe5fb;border-radius:14px;padding:12px 14px;font:inherit;background:#f7f8ff}.in:focus{outline:0;border-color:#7c8cff;background:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{border:1.5px solid #dfe5fb;background:#fff;border-radius:12px;padding:9px 14px;font:600 14px inherit;font-family:inherit;color:#33406e;cursor:pointer}.chips button.on{background:linear-gradient(90deg,#7c3aed,#4f6ef7);color:#fff;border-color:transparent}
 .seg{display:grid;grid-template-columns:1fr 1fr;border:1.5px solid #dfe5fb;border-radius:14px;padding:4px;gap:4px}.seg button{border:0;background:none;padding:11px;border-radius:11px;font:600 14px inherit;font-family:inherit;color:#55608a;cursor:pointer}.seg button.on{background:linear-gradient(90deg,#7c3aed,#4f6ef7);color:#fff}
 .sum{display:flex;justify-content:space-between;color:#55608a;padding:4px 0}.tt{font-weight:800;font-size:18px;color:#15204a}.err{color:#c0392b;font-weight:600;margin-top:10px;display:none}
 </style></head><body><div class="card">
@@ -169,11 +176,13 @@ ${imgs.length ? `<div class="gal" id="gal">${imgs.map((u) => `<img src="${esc(u)
 ${Number(p.stock) > 0 ? `<span class="pill">In stock</span>` : ""}${p.brand ? `<span class="pill">${esc(p.brand)}</span>` : ""}${p.category ? `<span class="pill">${esc(p.category)}</span>` : ""}
 ${vars.length ? `<div class="lbl">Options</div>${vars.map((v) => `<span class="pill">${esc(v)}</span>`).join("")}` : ""}
 ${desc ? `<div class="lbl">Details</div><div>${desc}</div>` : ""}
-<div class="lbl">Delivery</div><div>${dc ? `Delivery charge ${money(dc)}` : "Delivery charge is confirmed by the shop"} · Cash on delivery</div></div>
+<div class="lbl">Delivery</div><div>${dc ? `Delivery charge ${money(dc)}` : (ZIN !== null || ZOUT !== null) ? `Inside Dhaka ${money(ZIN || 0)} · Outside Dhaka ${money(ZOUT || 0)}` : "Delivery charge is confirmed by the shop"} · Cash on delivery</div></div>
 <div class="foot">Powered by Social Loop</div></div>
 <div class="bar">${si.chat ? `<a class="btn ghost" href="${esc(si.chat)}">Ask in chat</a>` : `<button class="btn ghost" onclick="history.back()">Back</button>`}<button class="btn main" id="buy">Buy Now · ${money(p.price)}</button></div>
 <div class="ov" id="ov"><div class="sheet">
 <div class="sh-top">${imgs[0] ? `<img src="${esc(imgs[0])}" alt="">` : ""}<div><b>${esc(p.name)}</b><span class="code">${p.sku ? "Code " + esc(p.sku) : ""}</span></div><button class="x" id="cl">×</button></div>
+${g.o1.length > 1 ? `<label class="fl">Choose option</label><div class="chips" id="c1">${g.o1.map((x) => `<button type="button" data-v="${esc(x)}">${esc(x)}</button>`).join("")}</div>` : ""}
+<div id="c2w" style="display:none"><label class="fl">Choose size / variant</label><div class="chips" id="c2"></div></div>
 <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px"><b>Quantity</b><div class="qty"><button id="mi">−</button><span id="q">1</span><button id="pl">+</button></div></div>
 <label class="fl">Your name</label><input class="in" id="nm" autocomplete="name">
 <label class="fl">Mobile number</label><input class="in" id="ph" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX">
@@ -184,15 +193,22 @@ ${desc ? `<div class="lbl">Details</div><div>${desc}</div>` : ""}
 <button class="btn main" id="go" style="width:100%;margin-top:12px">Confirm order · ${money(p.price)}</button>
 </div></div>
 <script>
-const P=${Number(p.price) || 0},D=${dc},REF=${JSON.stringify(ref)};let q=1,zone="inside";const $=(i)=>document.getElementById(i);
+const P0=${Number(p.price) || 0},ZIN=${ZIN === null ? "null" : ZIN},ZOUT=${ZOUT === null ? "null" : ZOUT},REF=${JSON.stringify(ref)},VG=${JSON.stringify(VG).replace(/</g, "\\u003c")};let q=1,zone="inside",o1="",o2="";const $=(i)=>document.getElementById(i);
+const dch=()=>{const v=zone==="outside"?ZOUT:ZIN;return v===null?null:v};
+const pr=()=>{for(const r of VG.rows){if(r.price&&(!VG.o1.length||r.a===o1)&&(!r.bs.length||r.bs.indexOf(o2)>=0||(!o2&&r.bs.length===1)))return r.price}return P0};
+const o2list=()=>{const l=VG.o1.length>1?(VG.by[o1]||[]):[...new Set(Object.keys(VG.by).flatMap((k)=>VG.by[k]))];return l};
 const m=(n)=>"৳"+Math.round(n).toLocaleString("en-US");
-function calc(){$("q").textContent=q;$("q2").textContent=q;$("sb").textContent=m(P*q);$("tt").textContent=m(P*q+D)+(D?"":" + delivery");$("go").textContent="Confirm order · "+m(P*q+D)}
+function calc(){const P=pr(),D=dch();$("q").textContent=q;$("q2").textContent=q;$("sb").textContent=m(P*q);$("dl").textContent=D===null?"Confirmed by the shop":(D?m(D):"Free");$("tt").textContent=m(P*q+(D||0))+(D===null?" + delivery":"");$("go").textContent="Confirm order · "+m(P*q+(D||0));$("buy").textContent="Buy Now · "+m(P)}
+function draw2(){const l=o2list(),w=$("c2w");if(l.length>1&&(VG.o1.length<2||o1)){w.style.display="block";$("c2").innerHTML=l.map((x)=>'<button type="button" data-v="'+x.replace(/"/g,"&quot;")+'" class="'+(x===o2?"on":"")+'">'+x+"</button>").join("")}else{w.style.display="none";if(l.length===1)o2=l[0]}}
+if($("c1"))$("c1").onclick=(e)=>{const b=e.target.closest("button");if(!b)return;o1=b.dataset.v;o2="";[...$("c1").children].forEach((x)=>x.classList.toggle("on",x===b));draw2();calc()};
+$("c2").onclick=(e)=>{const b=e.target.closest("button");if(!b)return;o2=b.dataset.v;draw2();calc()};
+if(VG.o1.length===1)o1=VG.o1[0];draw2();
 $("buy").onclick=()=>{$("ov").classList.add("on")};$("cl").onclick=()=>{$("ov").classList.remove("on")};
 $("mi").onclick=()=>{if(q>1){q--;calc()}};$("pl").onclick=()=>{if(q<20){q++;calc()}};
-$("z1").onclick=()=>{zone="inside";$("z1").className="on";$("z2").className=""};$("z2").onclick=()=>{zone="outside";$("z2").className="on";$("z1").className=""};
+$("z1").onclick=()=>{zone="inside";$("z1").className="on";$("z2").className="";calc()};$("z2").onclick=()=>{zone="outside";$("z2").className="on";$("z1").className="";calc()};calc();
 const g=$("gal");if(g&&$("cnt"))g.onscroll=()=>{$("cnt").textContent=(Math.round(g.scrollLeft/g.clientWidth)+1)+" / ${imgs.length} · swipe"};
 $("go").onclick=async()=>{const e=$("er");e.style.display="none";const b=$("go");b.disabled=true;b.style.opacity=.6;
- try{const r=await fetch("/api/public/order",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({ref:REF,qty:q,zone,name:$("nm").value,phone:$("ph").value,address:$("ad").value})});
+ try{const r=await fetch("/api/public/order",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({ref:REF,qty:q,zone,option1:o1,option2:o2,name:$("nm").value,phone:$("ph").value,address:$("ad").value})});
   const j=await r.json();if(!r.ok)throw new Error(j.error||"Something went wrong");location.href=j.url}
  catch(x){e.textContent=x.message;e.style.display="block";b.disabled=false;b.style.opacity=1}};
 </script></body></html>`;

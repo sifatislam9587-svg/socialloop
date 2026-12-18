@@ -15,7 +15,7 @@
     async render(el, ctx) {
       const tab = ctx.sub || 'messages'; const j = await SL.get('/api/settings'); const cfg = j.settings, paid = j.is_paid, tzs = j.timezones;
       let dirty = false; const wordsOpen = {}; const camp = { text: '', mode: 'fixed', kind: 'all', platform: '', min_days: 0, max_days: '', product: '', from_date: '', to_date: '' }; let campTimer = null; let campList = []; const campOff = new Set();
-      const tabs = [['messages', 'Messages', 'inbox'], ['comments', 'Comments', 'comment'], ['followup', 'Follow-up', 'clock'], ['alerts', 'Alerts', 'bell']];
+      const tabs = [['messages', 'Messages', 'inbox'], ['comments', 'Comments', 'comment'], ['followup', 'Follow-up', 'clock'], ['alerts', 'Alerts', 'bell'], ['chatui', 'Cards & buttons', 'layers']];
       el.innerHTML = `<div class="pagehead"><div><h1>Bot Control</h1><p>Everything about how your AI assistant behaves.</p></div></div>${SL.tabs(tabs, tab, 'bot')}<div id="bc"></div><div id="sbar"></div>`;
       const mark = () => { if (dirty) return; dirty = true; $('#sbar').innerHTML = `<div class="savebar"><span class="muted grow">You have unsaved changes</span><button class="btn btn-ghost" id="discard">Discard</button><button class="btn btn-primary" id="save">${SL.i('check')}Save changes</button></div>`; };
       const pages = {
@@ -59,6 +59,15 @@
             <div id="cmhist" class="mt14"></div></div>
           ${block('sun', 'Sending window', 'Never disturb customers at night', sw('followup.window.enabled', w.enabled), `<div class="row gap14 wrap"><div class="field" style="width:160px"><label>From (hour)</label><input type="number" min="0" max="23" class="input" data-p="followup.window.start" value="${w.start}"></div><div class="field" style="width:160px"><label>Until (hour)</label><input type="number" min="1" max="24" class="input" data-p="followup.window.end" value="${w.end}"></div><span class="muted small">24-hour clock in your shop timezone (${esc(cfg.bot.timezone)}). Follow-ups outside the window wait until it opens.</span></div>`).replace('<div class="sblock">', '<div class="sblock mt14">')}
           <div class="sblock mt14"><div class="chead"><span class="ico">${SL.i('list')}</span><div class="grow"><h3>Follow-up queue</h3><small>Customers currently scheduled — also visible in Leads & Customers</small></div></div><div id="queue">${SL.skel(2, 46)}</div></div>`;
+        },
+        chatui() {
+          const u = Object.assign({ cards: true, buttons: true, order_box: true, invoice_image: true }, cfg.bot.ui || {});
+          cfg.bot.ui = u;
+          const row = (k, ic, t, d) => srow(SL.i(ic), t, d, sw('bot.ui.' + k, u[k]));
+          return `<div class="grid g2">${block('image', 'Product cards (carousel)', 'Swipeable cards with photo, price and “Buy / Details” buttons — sent once per product per customer', sw('bot.ui.cards', u.cards), '<p class="hint" style="margin:0">When off, the AI only answers in text about products.</p>')}
+          ${block('zap', 'Tap buttons (quick replies)', 'Buttons under a message: product names, colour, size, weight, quantity, inside/outside Dhaka…', sw('bot.ui.buttons', u.buttons), '<p class="hint" style="margin:0">When off, customers type their choice instead.</p>')}
+          ${block('bag', 'Order box', 'After an order: one box with all details and an “Order status” button', sw('bot.ui.order_box', u.order_box), '<p class="hint" style="margin:0">When off, the AI confirms the order in normal text.</p>')}
+          ${block('file', 'Invoice picture', 'After an order: a PNG invoice picture is sent in the chat', sw('bot.ui.invoice_image', u.invoice_image), '<p class="hint" style="margin:0">Made with a free screenshot service; if it fails the order box is still sent.</p>')}</div>`;
         },
         alerts() {
           const a = cfg.alerts, ev = a.events;
@@ -121,7 +130,7 @@
         if (tab === 'followup') { loadQueue(); loadPrev(); loadHist(); }
       };
       draw();
-      const save = async (btn) => { const key = { messages: 'bot', comments: 'comments', followup: 'followup', alerts: 'alerts' }[tab]; await SL.guard(async () => { const keys = tab === 'followup' ? ['followup'] : [key]; for (const k of keys) { const r = await SL.put('/api/settings/' + k, cfg[k]); cfg[k] = r.value; } dirty = false; $('#sbar').innerHTML = ''; SL.toast('Settings saved'); draw(); }, btn); };
+      const save = async (btn) => { const key = { messages: 'bot', comments: 'comments', followup: 'followup', alerts: 'alerts', chatui: 'bot' }[tab]; await SL.guard(async () => { const keys = tab === 'followup' ? ['followup'] : [key]; for (const k of keys) { const r = await SL.put('/api/settings/' + k, cfg[k]); cfg[k] = r.value; } dirty = false; $('#sbar').innerHTML = ''; SL.toast('Settings saved'); draw(); }, btn); };
       const bc = $('#bc');
       bc.addEventListener('input', (e) => { const c = e.target.dataset.c; if (!c) return; camp[c] = e.target.value; if (c !== 'text') { clearTimeout(campTimer); campTimer = setTimeout(loadPrev, 500); } });
       bc.addEventListener('input', (e) => { if (e.target.id === 'cmq') { const v = e.target.value; drawList(); const n = $('#cmq'); n.focus(); n.setSelectionRange(v.length, v.length); } });

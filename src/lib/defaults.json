@@ -31,6 +31,12 @@
     "typing": true,
     "human_pace": true,
     "typing_max": 6
+   },
+   "ui": {
+    "cards": true,
+    "buttons": true,
+    "order_box": true,
+    "invoice_image": true
    }
   },
   "media": {
@@ -148,7 +154,9 @@
    "delivery": "",
    "returns": "",
    "contact": "",
-   "extra": ""
+   "extra": "",
+   "delivery_inside": "",
+   "delivery_outside": ""
   }
  },
  "DEFAULT_PLANS": [

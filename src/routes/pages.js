@@ -2,6 +2,7 @@
 import { get, post } from "../lib/http.js";
 import * as orders_public from "../orders_public.js";
 import * as engine from "../engine.js";
+import { variant_groups, _pick } from "../variants.js";
 import * as db from "../lib/db.js";
 import * as security from "../lib/security.js";
 import { background } from "../lib/runtime.js";
@@ -44,8 +45,19 @@ post("/api/public/order", async (c) => {
   if (!/^01[3-9]\d{8}$/.test(phone)) return c.err("Please enter a valid mobile number (01XXXXXXXXX)");
   if (address.length < 8) return c.err("Please enter your full delivery address");
   const cust = cid ? await db.one("SELECT * FROM customers WHERE id=? AND owner_id=?", [cid, p.owner_id]) : null;
-  const zone = d.zone === "outside" ? "Outside Dhaka" : "Inside Dhaka";
-  const o = await engine.create_order(p.owner_id, cust, { items: [{ product: p.name, qty, price: Number(p.price) || 0 }], name, phone, address, delivery_charge: Number(p.delivery_charge) || 0, note: `Web order · ${zone}` }, "web");
+  const zone = d.zone === "outside" ? "outside" : "inside";
+  // options: the customer must pick every option the product has
+  const g = variant_groups(p);
+  let a = g.o1.length > 1 ? _pick(d.option1, g.o1) : (g.o1[0] || "");
+  if (g.o1.length > 1 && !a) return c.err("Please choose an option");
+  const l2 = g.o2For(a);
+  let b2 = l2.length > 1 ? _pick(d.option2, l2) : (l2[0] || "");
+  if (l2.length > 1 && !b2) return c.err("Please choose a size / variant");
+  const price = g.priceOf(a, b2) || Number(p.price) || 0;
+  const dch = await engine.delivery_charge_for(p.owner_id, p, zone);
+  const variant = g.has ? [a, b2].filter(Boolean).join(" / ") : "";
+  const o = await engine.create_order(p.owner_id, cust, { items: [{ product: p.name, variant, qty, price }], name, phone, address, delivery_charge: dch, note: `Web order · ${zone === "outside" ? "Outside Dhaka" : "Inside Dhaka"}` }, "web");
+  if (cust) await engine.clear_draft(p.owner_id, cust.id);
   if (cust) background(engine.web_order_confirm(p.owner_id, cust, o).catch(async (e) => { await db.log(p.owner_id, "warn", "engine", "Could not message the customer about the web order", String(e && e.message || e).slice(0, 200)); }));
   return c.json({ ok: true, url: await orders_public.order_link(o.id) || `/o/${await orders_public.order_ref(o.id)}` });
 });
