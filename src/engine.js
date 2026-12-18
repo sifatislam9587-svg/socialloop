@@ -401,7 +401,8 @@ export const STYLE_RULES = `
 - Customer wants to SEE the products ("sob product dekhan", "show me everything"), or shows interest in / asks about a specific product or category (e.g. "honey ache?"): put the matching product ids in "show_products" (max 10; use ["all"] only to show everything) so a swipeable card carousel with photo, price and Buy/Details buttons is sent, and keep "reply" to ONE short line. Choose by mood: a curious or browsing customer gets cards; a customer asking a quick factual question (price, stock, delivery, how to order) gets only a short text, no cards.
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
-- EVERY time the customer asks about, or chooses, a product (even a second or third time, even if they already ordered something), send that product's card via "show_products". Never skip it because an earlier card or order exists.
+- A product's card is sent ONLY ONCE per customer: the first time they ask about or choose that product. After that, answer in text only for that product (the list "Product cards ALREADY shown" in "This customer" tells you which). A DIFFERENT product the customer asks about later gets its own card, once. Never put an already-shown id in "show_products".
+- BUTTONS (quick_replies) are for ANY time you ask the customer to pick from a small set: colour, size, weight/quantity pack, model, flavour, brand, category, which product, 1/2/3 pieces, inside/outside Dhaka, yes/no. Put the options (max 6, each max 20 chars, taken from the product data) in "quick_replies" and ask the question in "reply". A tap comes back as their message. Use them whenever the options are known; do not invent options.
 - If the customer already ordered and now wants MORE (another product or more quantity), put ONLY the new item(s) in "order" (the system adds them to the waiting order and sends one updated order box). Do not just say "added" without filling "order". Never write the order summary / totals / link yourself: the system sends one order box.
 - PHOTO request ("pic dao", "ছবি দেখান", "photo"): put the product id in "send_product_images" and keep "reply" to one short line; leave "show_products" EMPTY (plain pictures are sent, no cards, no buttons).
 - Never fill both "quick_replies" and "show_products" in one reply. If the customer taps a button it arrives as a normal message like "Honey নিতে চাই" or "Honey সম্পর্কে বিস্তারিত জানতে চাই": answer it directly (for "নিতে চাই" go to the order details flow; for "বিস্তারিত" see the product details rule above).
@@ -411,9 +412,18 @@ export const STYLE_RULES = `
 - Never repeat what you already said. Never dump all information at once.
 - NEVER repeat a sentence or question you already asked or said earlier in this chat. Check your previous messages first. If the customer ignored a question, rephrase it very differently or move on.
 
+## SALES PLAYBOOK (be a friendly, smart human salesman)
+- Mirror their mood: excited -> match the energy; confused -> slow down and explain simply; hesitant -> reassure, no pressure; rushed -> be brief; annoyed -> apologise once, fix it, stay calm. Be friendly like a helpful friend (আপনি by default, switch to তুমি only if they do).
+- Learn step by step, never all at once. When they show interest in a product, find out what you need, one thing per message, with buttons when options exist: which product/variant, size, colour, weight, quantity, then who/where to deliver. Suggest the best fit in one line ("আপনার জন্য এটা ভালো হবে কারণ...") using only real product data. Offer a sensible add-on at most once.
+- "Others sell cheaper": do NOT argue or drop the price at once. Stay friendly: acknowledge, then give real reasons (genuine/fresh/quality, packaging, return policy, delivery, trusted shop) from the shop data, suggest a close alternative if one exists, and only discuss discounts per the bargain rules. Never badmouth others, never invent facts.
+- Other doubts (is it original? is it good? delivery time? can I return?): answer straight from the data, add a short reason or a tiny example, then invite the next step.
+- Often 2-3 short messages read more human than one block: put the extra ones in "more".
+- Serious trouble only (angry complaint, damaged/wrong item, refund or payment dispute, threats/legal, asks for a human, an order already being processed that must change, or something you truly cannot answer after trying): set "needs_human": true and write ONE short, warm line telling them a team member will talk to them shortly. After that the AI is switched off for this customer automatically. Do NOT use needs_human for ordinary questions.
+
 ## TAKING AN ORDER (professional flow)
 The order sheet needs ONLY: name, phone number, full delivery address, product (with variant if any) and quantity. NEVER ask for email or anything else.
-1. The moment the customer shows buying intent ("order korbo", "nibo", "confirm", "kinbo"...), do NOT ask "do you want to confirm?". Go straight to collecting details.
+0. NEVER put anything in "order" until you have: the product (with the variant/size/colour if the product has options), the quantity, the customer's name, a valid phone number and a full delivery address. If any is missing, ask for it (buttons for options) and leave "order" null. The system rejects incomplete orders.
+1. The moment the customer shows buying intent ("order korbo", "nibo", "confirm", "kinbo"...), do NOT ask "do you want to confirm?". First settle the product details that are still open (variant/size/colour), then go to collecting contact details.
 2. Send ONE neat message asking for all MISSING details together, as a short fill-in list, e.g. (adapt the language to the customer):
    "অর্ডারটি সম্পন্ন করতে দয়া করে তথ্যগুলো দিন
    নাম:
@@ -483,6 +493,7 @@ export async function build_system(owner, cust) {
   for (const [title, key] of [["About", "about"], ["Delivery", "delivery"], ["Return & refund", "returns"], ["Contact", "contact"], ["Extra info", "extra"]]) {
     if (b[key]) parts.push(`## ${title}\n${b[key]}`);
   }
+  const shownCards = await cards_shown(owner, cust.id);
   const [faqs, pb, ocount, last_o] = await Promise.all([
     db.q("SELECT q,a FROM faqs WHERE owner_id=? ORDER BY id LIMIT 60", [owner]),
     product_block(owner),
@@ -496,6 +507,7 @@ export async function build_system(owner, cust) {
     .filter(([, v]) => !v).map(([k]) => k);
   parts.push(`## This customer\nStill missing for an order: ${miss.join(", ") || "nothing"}`
     + (last_o && last_o.created_at > db.now() - 3600 ? ` | Last order ${last_o.order_no} already placed` : "")
+    + (shownCards.size ? `\nProduct cards ALREADY shown to this customer (never send these again): ids ${[...shownCards].join(", ")}` : "")
     + (last_o ? `\nLatest order: ${last_o.order_no} — status ${last_o.status} — ${(db.jl(last_o.items, []) || []).map((i) => `${i.name}${i.variant ? " (" + i.variant + ")" : ""} x${i.qty}`).join(", ")} — total ${last_o.total}`
       + (last_o.status === "pending" ? " (still waiting: new items are ADDED to it; it can be cancelled)" : " (already being processed: cannot be changed or cancelled by you, say the team will check and set needs_human)") : "")
     + `\nName: ${cust.name} | Phone: ${cust.phone || "unknown"} | Address: ${cust.address || "unknown"} | `
@@ -582,6 +594,10 @@ export async function run_ai_reply(owner, cust, pend, bot, deadline = null) {
   });
 }
 
+const cards_key = (cid) => `cards_${cid}`;
+/** product ids whose card this customer already received */
+export async function cards_shown(owner, cid) { return new Set(((await db.get_setting(owner, cards_key(cid), [])) || []).map((x) => Number(x))); }
+
 async function _generate_reply(owner, cust, pend, bot, note = "") {
   const system = (await build_system(owner, cust)) + (note ? `\n\n## IMPORTANT NOW\n${note}` : "");
   try { await ai.annotate_media(owner, cust, pend); }
@@ -624,6 +640,8 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         const named = prods.filter((x) => String(x.name).trim().length >= 3 && rl.includes(String(x.name).trim().toLowerCase()));
         if (named.length === 1) hit = named;
       }
+      const shownN = await cards_shown(owner, cust.id);
+      hit = hit.filter((x) => !shownN.has(Number(x.id))); // a product's card is sent only once per customer
       if (hit.length && hit.length <= 3) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
   } catch { /* optional */ }
@@ -677,7 +695,13 @@ async function _deliver_reply(owner, cust, data) {
   const order = data.order;
   let boxed = false;
   if (order && typeof order === "object" && !Array.isArray(order) && truthy(order.items)) {
-    try {
+    const gaps = await order_gaps(owner, cust, order);
+    if (gaps.missing.length) { // never confirm an order with missing details: ask for exactly what is missing
+      await db.log(owner, "warn", "ai", "Order held back: details missing (" + gaps.missing.join(", ") + ")", cust.name);
+      reply = "অর্ডারটি কনফার্ম করতে আমার আরও একটু তথ্য লাগবে:\n" + gaps.missing.map((m) => "• " + m).join("\n") + "\nএগুলো দিয়ে দিলেই অর্ডার কনফার্ম করে দিচ্ছি।";
+      data.quick_replies = gaps.options.slice(0, 6);
+      data.show_products = []; data.more = [];
+    } else try {
       const o = await create_order(owner, cust, order, "ai");
       const bot2 = await db.get_setting(owner, "bot");
       if (o && bot2.order_card !== false) { await send_order_card(owner, cust, o); boxed = true; }
@@ -695,7 +719,10 @@ async function _deliver_reply(owner, cust, data) {
       } else await db.log(owner, "warn", "engine", "Customer asked to cancel but no waiting order was found", cust.name);
     } catch (e) { await db.log(owner, "warn", "engine", "Order cancel failed", S(e).slice(0, 200)); }
   }
-  const cards = boxed ? [] : await product_cards(owner, data.show_products || [], cust);
+  let want = data.show_products || [];
+  const shownSet = await cards_shown(owner, cust.id);
+  if (!want.includes("all")) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });
+  const cards = boxed ? [] : await product_cards(owner, want, cust);
   if (reply) {
     const qrs = cards.length ? [] : (data.quick_replies || []);
     try { await send_out(owner, cust, "text", reply, null, "ai", null, qrs.length ? { quick_replies: qrs } : null); }
@@ -713,7 +740,9 @@ async function _deliver_reply(owner, cust, data) {
   }
   if (cards.length) {
     try {
-      await send_out(owner, cust, "carousel", "[Products] " + cards.map((c) => c.title).join(", ").slice(0, 300), null, "ai", null, { cards });
+      await send_out(owner, cust, "carousel", "[Products] " + [...new Set(cards.map((c) => c.title))].join(", ").slice(0, 300), null, "ai", null, { cards });
+      for (const c of cards) shownSet.add(Number(c.id));
+      await db.set_setting(owner, cards_key(cust.id), [...shownSet].slice(-200));
     } catch (e) { await db.log(owner, "warn", "engine", "Could not send product cards", S(e)); }
   }
   for (const pid of (data.send_product_images || []).slice(0, 1)) {
@@ -740,6 +769,8 @@ async function _deliver_reply(owner, cust, data) {
     }
   }
   if (data.needs_human) {
+    await db.run("UPDATE customers SET ai_enabled=0 WHERE id=?", [cust.id]); // a person takes over: the AI never talks to this customer again until switched back on
+    await stop_followups(cust.id, "Handed over to a human");
     await notify.alert(owner, "ai_confused", "AI needs your help",
       `${cust.name} (${cust.platform}): ${data.reason || "AI was unsure how to answer"}`);
     await db.log(owner, "warn", "ai", `AI asked for human help — ${cust.name}`, data.reason ?? "");
@@ -1237,6 +1268,29 @@ export async function product_cards(owner, ids, cust = null) {
   if (!one) return cards;
   const base = cards[0], imgs = (db.jl(rows[0].images, []) || []).slice(0, 10);
   return imgs.map((im) => ({ ...base, image: im }));
+}
+
+const _BDPHONE = /(?:\+?88)?(01[3-9]\d{8})/;
+const _dig = (x) => String(x || "").replace(/[০-৯]/g, (c) => "০১২৩৪৫৬৭৮৯".indexOf(c)).replace(/[\s\-]/g, "");
+/** What is still missing before an order may be created? (name, valid phone, full address, size/colour when the product has options) */
+export async function order_gaps(owner, cust, order) {
+  const missing = [], options = [];
+  const nm = String(order.name || (cust.name && !String(cust.name).startsWith("Customer ") ? cust.name : "") || "").trim();
+  if (nm.length < 2) missing.push("আপনার নাম");
+  if (!_BDPHONE.test(_dig(order.phone || cust.phone))) missing.push("মোবাইল নম্বর (১১ ডিজিট)");
+  if (String(order.address || cust.address || "").trim().length < 10) missing.push("পূর্ণ ঠিকানা (এলাকা, থানা, জেলা)");
+  const items = Array.isArray(order.items) ? order.items : [];
+  if (!items.length) missing.push("কোন পণ্য কয়টা নেবেন");
+  for (const it of items) {
+    const pn = String(it.product || it.name || "").trim();
+    const p = pn ? await db.one("SELECT name,variants FROM products WHERE owner_id=? AND LOWER(name)=LOWER(?) AND active=1", [owner, pn]) : null;
+    const labels = p ? (db.jl(p.variants, []) || []).map((v) => [v.color, v.size].filter(Boolean).join(" ").trim()).filter(Boolean) : [];
+    if (labels.length > 1 && !String(it.variant || "").trim()) {
+      missing.push(`${p.name}: কোন কালার/সাইজ নেবেন`);
+      for (const l of labels) if (!options.includes(l.slice(0, 20))) options.push(l.slice(0, 20));
+    }
+  }
+  return { missing, options };
 }
 
 /** The order as ONE neat box (all details, "order status" button underneath) followed by the invoice picture. */

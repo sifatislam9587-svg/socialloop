@@ -43,6 +43,7 @@ let b = fbBodies(); const q = b.find((x) => x.message && x.message.quick_replies
 assert(q && q.message.quick_replies.length === 2, "quick replies missing/dup " + JSON.stringify(b));
 console.log("quick replies ok");
 // 2) carousel
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
 calls.length = 0; AIOUT = { reply: "এগুলো দেখুন", show_products: [1, 2] };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a2", type: "text", text: "সব প্রোডাক্ট দেখান" }));
 b = fbBodies(); const car = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
@@ -62,7 +63,7 @@ const inb = await db.q("SELECT text FROM messages WHERE direction='in' ORDER BY 
 console.log("postback ->", inb[0] && inb[0].text); assert(inb[0] && /Honey/.test(inb[0].text), "postback not converted");
 // 4) order + link + card + public page
 calls.length = 0;
-AIOUT = { reply: "আপনার অর্ডার গ্রহণ করা হয়েছে", order: { items: [{ product: "Honey", qty: 2, price: 500 }], name: "Rahim", phone: "01711111111", address: "Dhaka", delivery_charge: 60 } };
+AIOUT = { reply: "আপনার অর্ডার গ্রহণ করা হয়েছে", order: { items: [{ product: "Honey", qty: 2, price: 500 }], name: "Rahim", phone: "01711111111", address: "House 5, Mirpur, Dhaka", delivery_charge: 60 } };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4", type: "text", text: "ok confirm" }));
 b = fbBodies();
 const box = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button");
@@ -74,7 +75,7 @@ assert(im && /\/media\/m\/\d+\/invoice-\d+\.png/.test(im.message.attachment.payl
 console.log("invoice image ok");
 // second order from the same customer is ADDED to the first one
 calls.length = 0;
-AIOUT = { reply: "ঠিক আছে", order: { items: [{ product: "Nuts", qty: 1, price: 300 }], name: "Rahim", phone: "01711111111", address: "Dhaka" } };
+AIOUT = { reply: "ঠিক আছে", order: { items: [{ product: "Nuts", qty: 1, price: 300 }], name: "Rahim", phone: "01711111111", address: "House 5, Mirpur, Dhaka" } };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4b", type: "text", text: "ar nuts o dao, confirm" }));
 b = fbBodies(); const box2 = b.find((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button");
 assert(box2 && /Honey/.test(box2.message.attachment.payload.text) && /Nuts/.test(box2.message.attachment.payload.text) && /যোগ হয়েছে/.test(box2.message.attachment.payload.text), "merged box " + JSON.stringify(box2 && box2.message));
@@ -82,6 +83,7 @@ assert(box2.message.attachment.payload.buttons[0].url === link, "same order link
 assert((await db.one("SELECT COUNT(*) n FROM orders WHERE customer_id=(SELECT id FROM customers LIMIT 1)")).n === 1, "should still be one order");
 console.log("merged order ok");
 // word match -> card (nut -> Nuts)
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
 calls.length = 0; AIOUT = { reply: "জি আছে" };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4c", type: "text", text: "ami nut o nite chacchi" }));
 b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "word-matched card missing");
@@ -91,6 +93,7 @@ assert(pg.status === 200 && /Honey/.test(html) && /Rahim|Dhaka/.test(html), "ord
 const bad = await worker.fetch(new Request(link.slice(0, -3) + "000"), env, ctx); assert(bad.status === 404, "bad ref should 404");
 console.log("order page ok, bad ref", bad.status);
 // 4b) one product with 3 photos -> 3 cards
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
 await db.run("UPDATE products SET images=? WHERE name='Honey'", [JSON.stringify(["p/h.jpg", "p/h2.jpg", "p/h3.jpg"])]);
 calls.length = 0; AIOUT = { reply: "🍯 Honey\n💰 ৳500\n\nনিতে চান?" };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a4d", type: "text", text: "Honey er dam koto" }));
@@ -111,10 +114,37 @@ assert((await db.one("SELECT status FROM orders LIMIT 1")).status === "cancelled
 console.log("cancel ok");
 await db.run("UPDATE orders SET status='pending'");
 // 5) exact product name typed (tapped quick reply) -> card is forced
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
 calls.length = 0; AIOUT = { reply: "জি, মধু খাঁটি।" };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6", type: "text", text: "Honey" }));
 b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "forced card missing");
 console.log("forced card ok");
+// 5b) the SAME product again -> no second card
+calls.length = 0; AIOUT = { reply: "জি, খাঁটি মধু।", show_products: [1] };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6b", type: "text", text: "Honey ta kemon?" }));
+b = fbBodies(); assert(!b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "card must not repeat for the same product");
+assert(b.some((x) => x.message && x.message.text === "জি, খাঁটি মধু।"), "text answer still goes");
+// ...but a different product gets its own card once
+calls.length = 0; AIOUT = { reply: "নাটসও আছে", show_products: [2] };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6c", type: "text", text: "arekta kisu ache?" }));
+b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "other product should get a card");
+console.log("card once per product ok");
+// 5c) incomplete order is NOT confirmed
+await db.run("UPDATE orders SET status='cancelled'");
+calls.length = 0; AIOUT = { reply: "অর্ডার কনফার্ম!", order: { items: [{ product: "Honey", qty: 1, price: 500 }], name: "Sabbir", phone: "123", address: "Dhaka" } };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6d", type: "text", text: "nibo" }));
+b = fbBodies(); assert(!b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "button"), "no order box for incomplete info");
+assert(b.some((x) => x.message && /মোবাইল নম্বর/.test(x.message.text || "") && /ঠিকানা/.test(x.message.text)), "should ask for missing info " + JSON.stringify(b.map((x) => x.message)));
+console.log("incomplete order held ok");
+// 5d) serious problem -> human takes over, AI switches off
+calls.length = 0; AIOUT = { reply: "দুঃখিত, আমাদের টিমের একজন আপনার সাথে শীঘ্রই কথা বলবেন।", needs_human: true, reason: "refund dispute" };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6e", type: "text", text: "apnara protarok, taka ferot den" }));
+assert((await db.one("SELECT ai_enabled a FROM customers LIMIT 1")).a === 0, "AI should be off after handover");
+calls.length = 0; AIOUT = { reply: "should not be sent" };
+await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6f", type: "text", text: "hello?" }));
+assert(fbBodies().length === 0, "AI must stay silent after handover");
+console.log("handover ok");
+await db.run("UPDATE customers SET ai_enabled=1"); await db.run("UPDATE orders SET status='pending'");
 // 6) Buy Now form on the product page
 const cu = await db.one("SELECT id FROM customers LIMIT 1");
 const pl = await (await import("../src/orders_public.js")).product_link(1, cu.id);
