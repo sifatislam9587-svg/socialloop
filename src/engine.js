@@ -627,7 +627,7 @@ export async function delivery_charge_for(owner, p, zone) {
   return zone === "outside" ? (d.outside ?? 0) : zone === "inside" ? (d.inside ?? 0) : 0;
 }
 const draft_key = (cid) => `draft_${cid}`;
-export async function get_draft(owner, cid) { return (await db.get_setting(owner, draft_key(cid), {})) || {}; }
+export async function get_draft(owner, cid) { const d = (await db.get_setting(owner, draft_key(cid), {})) || {}; return (d._t && db.now() - Number(d._t) > 6 * 3600) ? {} : d; } // an unfinished order older than 6 h is forgotten
 async function merge_draft(owner, cid, d) {
   const cur = await get_draft(owner, cid);
   if (!d || typeof d !== "object" || Array.isArray(d)) return cur;
@@ -637,6 +637,7 @@ async function merge_draft(owner, cid, d) {
   for (const k of ["option1", "option2"]) if (String(d[k] ?? "").trim()) nx[k] = String(d[k]).trim();
   if (Number(d.qty) > 0) nx.qty = Math.min(Math.trunc(Number(d.qty)), 99);
   const z = zone_of(d.zone); if (z) nx.zone = z;
+  nx._t = db.now();
   await db.set_setting(owner, draft_key(cid), nx);
   return nx;
 }
@@ -665,6 +666,9 @@ export async function next_step(owner, draft) {
 const GENERAL_Q_RE = /(কি\s*কি|কী\s*কী|ki\s*ki|কি\s*আছে|কী\s*আছে|ki\s*ache|what\s+(do|products|kind)|products?\s*(list|ache|ase|lagbe|lagto|dekhte|dekhan)|প্রোডাক্ট|পণ্য|পন্য|জিনিস|collection|product|kichu|kichhu|কিছু\s*(লাগ|চাই|নিব|নিতে|দেখ)|ki\s*dhoroner|কি\s*ধরনের|কী\s*ধরনের)/iu;
 /** common Bangla product words -> English, so "শার্ট" finds "Premium Shirt" (and the other way round) */
 const BN_EN = { "শার্ট": "shirt", "টি-শার্ট": "tshirt", "টিশার্ট": "tshirt", "প্যান্ট": "pant", "ট্রাউজার": "trouser", "জিন্স": "jeans", "ক্যাপ": "cap", "টুপি": "cap", "জুতা": "shoe", "জুতো": "shoe", "স্যান্ডেল": "sandal", "ব্যাগ": "bag", "ঘড়ি": "watch", "পাঞ্জাবি": "panjabi", "শাড়ি": "saree", "থ্রি পিস": "three piece", "জ্যাকেট": "jacket", "হুডি": "hoodie", "মোজা": "socks", "মধু": "honey", "বাদাম": "nuts", "খেজুর": "dates", "তেল": "oil", "চাল": "rice", "ডাল": "dal", "চা": "tea", "কফি": "coffee", "ঘি": "ghee", "মসলা": "spice", "আচার": "pickle", "মোবাইল": "mobile", "ফোন": "phone", "চার্জার": "charger", "হেডফোন": "headphone", "কসমেটিক": "cosmetic", "ক্রিম": "cream", "সাবান": "soap", "শ্যাম্পু": "shampoo", "পারফিউম": "perfume", "আতর": "attar" };
+const _lev = (a, b) => { if (Math.abs(a.length - b.length) > 1) return 2; const m = a.length, n = b.length; let prev = Array.from({ length: n + 1 }, (_, j) => j); for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } return prev[n]; };
+/** word match that survives spelling slips: "shart" ~ "shirt", "trouser" ~ "trousers" */
+const tokMatch = (w, tk) => w === tk || (Math.min(w.length, tk.length) >= 3 && (tk.startsWith(w) || w.startsWith(tk))) || (w.length >= 4 && tk.length >= 4 && _lev(w, tk) <= 1);
 const bn2en = (s) => { let x = String(s || "").toLowerCase(); let add = ""; for (const [b, e] of Object.entries(BN_EN)) if (x.includes(b)) add += " " + e; return x + add; };
 const _CONTACT_ASK = /ফোন|মোবাইল|নম্বর|ঠিকানা|নাম\s*[:：]|phone|address|mobile/i;
 
@@ -705,8 +709,14 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       if (!hit.length && typed.length >= 3 && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
         const words = bn2en(typed).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
         const score = (x) => { const toks = bn2en(`${x.name} ${x.category || ""} ${x.tags || ""}`).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
-          return words.some((w) => toks.some((t) => t === w || (w.length >= 3 && (t.startsWith(w) || w.startsWith(t)) && Math.min(t.length, w.length) >= 3))); };
+          return words.some((w) => toks.some((tk) => tokMatch(w, tk))); };
         hit = prods.filter(score).slice(0, 5);
+      }
+      // or the reply talks about exactly ONE kind of product (e.g. "শার্টগুলো ...") while the customer only looks around
+      if (!hit.length && reply_text && !/নিতে চাই|নিব|nibo|confirm|কনফার্ম|অর্ডার/iu.test(typed) && !(await get_draft(owner, cust.id)).product && !GENERAL_Q_RE.test(typed)) {
+        const rw = bn2en(reply_text).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
+        const mm = prods.filter((x) => bn2en(`${x.name} ${x.category || ""}`).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4).some((tk) => rw.some((w) => w === tk || (w.startsWith(tk) && tk.length >= 5) || (tk.startsWith(w) && w.length >= 5))));
+        if (mm.length === 1) hit = mm;
       }
       // or the reply itself presents exactly one product by its full name (a details template) -> its card goes with it
       if (!hit.length && reply_text && !/নিতে চাই|confirm|কনফার্ম/u.test(typed)) {
@@ -777,15 +787,15 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
     }
     // customer asks "what do you have / I need some product" (or the reply asks "what kind of product?") -> the shop's product names as buttons, always
     let generalQ = false;
-    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !buying) {
+    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !(buying && draft.product)) {
       const lastIn = [...pend].reverse().find((m) => m.text);
       const askKind = /(কী|কি|কোন)\s*(ধরনের|ধরণের|টাইপের)?\s*(প্রোডাক্ট|পণ্য|জিনিস)|কী\s*দেখতে\s*চান|কি\s*লাগবে|কী\s*লাগবে|what\s+(kind|type)/i.test(String(data.reply || ""));
-      if (lastIn && (GENERAL_Q_RE.test(String(lastIn.text)) || askKind) && !draft.product && !/রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i.test(String(lastIn.text))) {
+      if (lastIn && (GENERAL_Q_RE.test(String(lastIn.text)) || askKind) && !/রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i.test(String(lastIn.text))) {
         const prods = await db.q("SELECT name,category FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 40", [owner]);
         const cats = [...new Set(prods.map((x) => String(x.category || "").trim()).filter(Boolean))];
         const names = prods.map((x) => x.name);
         const lst = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6).map((x) => String(x).slice(0, 20));
-        if (lst.length) { data.quick_replies = lst; generalQ = true; }
+        if (lst.length) { data.quick_replies = lst; generalQ = true; data.buy_intent = false; await db.set_setting(owner, draft_key(cust.id), {}); }
       }
     }
     // the reply asks for / lists colour, size, weight, quantity or area but the AI gave no (or wrong) buttons -> buttons from the product, matching what was asked

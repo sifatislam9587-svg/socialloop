@@ -267,4 +267,20 @@ b = await say("m4", "order", FULL("White / 32", "inside"));
 b = await say("m5", "ট্রাউজার্স", { reply: "আমাদের ট্রাউজার্স আরামদায়ক।", show_products: [tid] });
 assert(hasCard(b), "after an order the card may go again");
 console.log("card once per sale ok");
+// ===== stale draft from an old, unfinished order must not block the product-name buttons =====
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
+await db.set_setting(uid, `draft_${(await db.one("SELECT id FROM customers WHERE external_id='U1'")).id}`, { product: "Trouser", option1: "White", _t: 1 });
+b = await say("n1", "Vai amr kichu product lagto", { reply: "অবশ্যই, আমাদের কাছে শার্ট, ট্রাউজার্স এবং ক্যাপ রয়েছে। আপনি কোন ধরনের প্রোডাক্ট খুঁজছেন?" });
+assert(qrOf(b).includes("Premium Shirt") && qrOf(b).includes("Trouser"), "product-name buttons despite old draft " + qrOf(b));
+b = await say("n2", "Vai amr kichu product lagto", { reply: "অবশ্যই, আমাদের কাছে শার্ট, ট্রাউজার্স এবং ক্যাপ রয়েছে। আপনি কোন ধরনের প্রোডাক্ট খুঁজছেন?", buy_intent: true });
+assert(qrOf(b).includes("Premium Shirt"), "product-name buttons also when AI marks buy_intent " + qrOf(b));
+console.log("stale draft ok");
+// ===== misspelled word / reply-only product mention -> card =====
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%' OR key LIKE 'draft_%'");
+b = await say("o1", "Shart lagto", { reply: "আমাদের কাছে খুব আরামদায়ক ও প্রিমিয়াম কোয়ালিটির ক্যাজুয়াল শার্ট আছে। কোন কালারের পছন্দ?" });
+assert(hasCard(b) && !qrOf(b).length && !/কালার/.test(txtOf(b).join()), "'Shart lagto' -> shirt card, no colour question " + JSON.stringify(b.map((x) => x.message)).slice(0, 300));
+await db.run("DELETE FROM settings WHERE key LIKE 'cards_%'");
+b = await say("o2", "ei ta ki?", { reply: "শার্টগুলো খুব আরামদায়ক, প্রতিদিনের জন্য ভালো।" });
+assert(hasCard(b), "reply names only shirt -> card");
+console.log("misspelling card ok");
 process.exit(0);
