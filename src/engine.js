@@ -405,6 +405,9 @@ export const STYLE_RULES = `
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
 - FIRST question about a kind of product ("shirt ache?", "শার্ট আছে?"): start with a warm confirmation like a shop owner ("জি ভাই, আমাদের কাছে শার্ট আছে, প্রিমিয়াম কোয়ালিটির…") in ONE or TWO short lines, then ALWAYS put ALL matching product ids (max 5) in "show_products" so the cards follow. No colour / size buttons yet and no order questions: the customer is only looking.
+- A card is sent once per product per sale; the customer can ask again any time ("আবার দেখান", "কার্ড দিন") and then it is sent again. If the customer asks for MORE detail about a product whose card already went: explain in a few short lines (materials, use, why it is good), then say naturally that the full details are on the card above under "বিস্তারিত" if they want to see more. Do not resend the card unless asked.
+- Photo requests ("ছবি দিন") are plain photos with no buttons; card requests ("কার্ড দিন", "দেখান") are cards.
+- Talk like a real shopkeeper: short, warm, mirror the customer's language (Bangla / Banglish), react to their mood, use their name rarely, no robotic phrases, never repeat the same sentence twice.
 - In that first answer talk ONLY about qualities (fabric, comfort, look, use) in 1-2 lines: NO price, NO colour/size list, NO order questions. The card shows the rest.
 - If the customer says only that they need "some product" / asks what you have without naming one: ask what they are looking for in one short line and put NO colour/size buttons; the product names are added as buttons.
 - Only when the customer says they want to take it ("নিব", "নিতে চাই", taps "এটি নিতে চাই") start the step-by-step order questions: ONE thing per message (colour/option -> size -> quantity -> area), each with tap buttons. If the customer only ASKS what colours / sizes exist ("ki ki colour ache?", "size ki ki ache?"), list them in the reply and give the matching buttons (colour question -> colour buttons, size question -> size buttons, never the other group), without starting the order.
@@ -637,7 +640,10 @@ async function merge_draft(owner, cid, d) {
   await db.set_setting(owner, draft_key(cid), nx);
   return nx;
 }
-export const clear_draft = (owner, cid) => db.set_setting(owner, draft_key(cid), {});
+const cards_key = (cid) => `cards_${cid}`;
+export async function clear_draft(owner, cid) { await db.set_setting(owner, draft_key(cid), {}); await db.set_setting(owner, cards_key(cid), []); }
+/** the customer asks for the cards / products to be shown (again) */
+const CARD_ASK_RE = /কার্ড|আবার\s*(দেখ|দিন|পাঠ)|আরেকবার|ক্যারোসেল|carousel|\bcard\b|abar\s*(dekh|din|pathan)|arekbar|dekhan|দেখান|দেখাও|দেখি|সব\s*প্রোডাক্ট|sob\s*product/i;
 /** The next thing to find out before an order can be taken: product -> options -> quantity -> delivery area -> contact details. */
 export async function next_step(owner, draft) {
   const prods = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 60", [owner]);
@@ -662,7 +668,6 @@ const BN_EN = { "শার্ট": "shirt", "টি-শার্ট": "tshirt", 
 const bn2en = (s) => { let x = String(s || "").toLowerCase(); let add = ""; for (const [b, e] of Object.entries(BN_EN)) if (x.includes(b)) add += " " + e; return x + add; };
 const _CONTACT_ASK = /ফোন|মোবাইল|নম্বর|ঠিকানা|নাম\s*[:：]|phone|address|mobile/i;
 
-const cards_key = (cid) => `cards_${cid}`;
 /** product ids whose card this customer already received */
 export async function cards_shown(owner, cid) { return new Set(((await db.get_setting(owner, cards_key(cid), [])) || []).map((x) => Number(x))); }
 
@@ -710,12 +715,16 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (named.length === 1) hit = named;
       }
       const shownN = await cards_shown(owner, cust.id);
-      hit = hit.filter((x) => !shownN.has(Number(x.id))); // a product's card is sent only once per customer
+      if (!CARD_ASK_RE.test(typedRaw)) hit = hit.filter((x) => !shownN.has(Number(x.id))); // one card per product per sale, unless the customer asks again
       if (hit.length && hit.length <= 5) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
     }
     // first look at a product (cards go out): the text is only qualities - no colour / size / price / order questions (those come after "I want it")
     const lastTx2 = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
-    if ((data.show_products || []).length && !truthy(data.buy_intent) && !truthy(data.order) && !/নিতে\s*চাই|নিব|নিবো|কিনব|অর্ডার|order|nibo|nite chai|confirm|কনফার্ম/i.test(lastTx2)) {
+    const explicitCards = CARD_ASK_RE.test(lastTx2);
+    data._explicit = explicitCards;
+    let willShow = (data.show_products || []);
+    if (!explicitCards && !willShow.includes("all")) { const shS = await cards_shown(owner, cust.id); willShow = willShow.filter((x) => { try { return !shS.has(_pyInt(x)); } catch { return false; } }); }
+    if (willShow.length && !truthy(data.buy_intent) && !truthy(data.order) && !/নিতে\s*চাই|নিব|নিবো|কিনব|অর্ডার|order|nibo|nite chai|confirm|কনফার্ম/i.test(lastTx2)) {
       const sents = String(data.reply || "").split(/(?<=[।?!\n])\s*/u).map((x) => x.trim()).filter(Boolean);
       const keep = sents.filter((x) => !/[?？]|রং|রঙ|কালার|colou?r|সাইজ|size|দাম|৳|টাকা|কয়টা|ওজন|পছন্দ|বেছে|নিতে\s*পারেন|অর্ডার|ঠিকানা|নম্বর/i.test(x));
       data.reply = keep.length ? keep.join(" ") : "জি ভাই, আমাদের কাছে আছে। নিচে দেখে নিন।";
@@ -897,6 +906,7 @@ async function _deliver_reply(owner, cust, data) {
       if (co) {
         await db.run("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", [db.now(), co.id]);
         cancelledNo = co.order_no;
+        await db.set_setting(owner, cards_key(cust.id), []);
         await notify.alert(owner, "new_order", `Order ${co.order_no} cancelled by the customer`, `${cust.name}: ${String(data.reason || "customer asked to cancel").slice(0, 120)}`);
         await db.log(owner, "info", "engine", `Order ${co.order_no} cancelled at the customer's request`, cust.name);
       } else await db.log(owner, "warn", "engine", "Customer asked to cancel but no waiting order was found", cust.name);
@@ -926,7 +936,7 @@ async function _deliver_reply(owner, cust, data) {
   if (boxed) reply = "";
   let want = data.show_products || [];
   const shownSet = await cards_shown(owner, cust.id);
-  if (!want.includes("all")) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });
+  if (!want.includes("all") && !data._explicit) want = want.filter((x) => { try { return !shownSet.has(_pyInt(x)); } catch { return false; } });
   const uiNow = ((await db.get_setting(owner, "bot")).ui) || {};
   const cards = (boxed || uiNow.cards === false) ? [] : await product_cards(owner, want, cust);
   if (reply) {

@@ -253,4 +253,18 @@ assert(qrOf(b).join() === "হ্যাঁ,না", "yes/no buttons " + qrOf(b) 
 b = await say("k3", "ok", { reply: "পেমেন্ট কীভাবে করবেন?" });
 assert(qrOf(b).includes("বিকাশ"), "payment buttons " + qrOf(b));
 console.log("colour / yes-no / payment buttons ok");
+// ===== card once per sale; again when asked / after an order; no stripped text when no card goes =====
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%' OR key LIKE 'cards_%'");
+const hasCard = (bb) => bb.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic");
+b = await say("m1", "ট্রাউজার্স", { reply: "আমাদের ট্রাউজার্স আরামদায়ক।", show_products: [(await db.one("SELECT id FROM products WHERE name='Trouser'")).id] });
+assert(hasCard(b), "first time: card");
+const tid = (await db.one("SELECT id FROM products WHERE name='Trouser'")).id;
+b = await say("m2", "trouser er details bolen", { reply: "ট্রাউজার্সটি নরম ফেব্রিকের, দাম ৳900। বাকি সব বিস্তারিত কার্ডে দেখে নিন।", show_products: [tid] });
+assert(!hasCard(b) && /৳900/.test(txtOf(b).join()), "same sale, same product: no card, full text kept " + txtOf(b));
+b = await say("m3", "ট্রাউজার্সের কার্ড আবার দিন", { reply: "জি, এই নিন।", show_products: [tid] });
+assert(hasCard(b), "customer asks again: card again");
+b = await say("m4", "order", FULL("White / 32", "inside"));
+b = await say("m5", "ট্রাউজার্স", { reply: "আমাদের ট্রাউজার্স আরামদায়ক।", show_products: [tid] });
+assert(hasCard(b), "after an order the card may go again");
+console.log("card once per sale ok");
 process.exit(0);
