@@ -15,7 +15,7 @@ globalThis.fetch = async (url, o = {}) => {
   url = String(url); calls.push([url, o]);
   if (url.includes("cdn.fb/voice")) return new Response(audio, { headers: { "content-type": "audio/mp4" } });
   if (url.includes("generateContent") && AIFAIL > 0) { AIFAIL--; return new Response(JSON.stringify({ error: { message: "high demand" } }), { status: 503 }); }
-  if (url.includes("generateContent")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AIOUT) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
+  if (url.includes("generateContent")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(typeof AIOUT === "function" ? AIOUT(String(o.body || "")) : AIOUT) }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }), { status: 200 });
   if (url.includes("api.microlink.io")) return new Response(JSON.stringify({ data: { screenshot: { url: "https://cdn.ml/shot.png" } } }), { status: 200 });
   if (url.includes("cdn.ml/shot.png")) return new Response(new Uint8Array(5000).fill(7), { headers: { "content-type": "image/png" } });
   if (url.includes("graph.facebook.com")) return new Response(JSON.stringify({ message_id: "mid.out1", first_name: "Rahim", last_name: "K" }), { status: 200 });
@@ -318,4 +318,13 @@ assert(!hasCard(b) && /নেভি/.test(txtOf(b).join()), "pairing advice: tex
 b = await say("p7", "trouser ta somporke ektu janan", { reply: "ট্রাউজারটা নরম ফেব্রিকের।", intent: "product_info", show_products: [(await db.one("SELECT id FROM products WHERE name='Trouser'")).id] });
 assert(hasCard(b), "asks about the ordered product -> card");
 console.log("pairing / ordered product card ok");
+// ===== stray buttons never travel with a statement; leaving customer gets a real answer =====
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+b = await say("q1", "ok", { reply: "ঠিক আছে ভাই, দেখে নিন। ভালো থাকবেন!", quick_replies: ["হ্যাঁ", "না"] });
+assert(!qrOf(b).length, "statement carries no buttons " + qrOf(b));
+let leaveCalls = 0;
+b = await say("q2", "pore janabo, onno dokan e dekhi", (body) => { leaveCalls++; return /IMPORTANT NOW/.test(body) ? { reply: "অবশ্যই ভাই, দেখে নেওয়াই ভালো। আমাদের ট্রাউজারের ফেব্রিক নরম, রোজ পরার জন্য আরামদায়ক। ভালো লাগলে বলবেন, আমরা আছি।" } : { reply: "ঠিক আছে ভাই, সমস্যা নেই। ভালো থাকবেন!" }; });
+assert(leaveCalls >= 2 && /ফেব্রিক/.test(txtOf(b).join()) && !/ভালো থাকবেন/.test(txtOf(b).join()), "leaving customer got a persuasive answer " + txtOf(b) + " calls " + leaveCalls);
+AIOUT = {};
+console.log("buttons guard + leaving customer ok");
 process.exit(0);

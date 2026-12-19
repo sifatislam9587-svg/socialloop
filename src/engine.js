@@ -409,6 +409,7 @@ export const STYLE_RULES = `
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
 - FIRST question about a kind of product ("shirt ache?", "শার্ট আছে?"): start with a warm confirmation like a shop owner ("জি ভাই, আমাদের কাছে শার্ট আছে, প্রিমিয়াম কোয়ালিটির…") in ONE or TWO short lines, then ALWAYS put ALL matching product ids (max 5) in "show_products" so the cards follow. No colour / size buttons yet and no order questions: the customer is only looking.
+- CUSTOMER LEAVING / HESITATING ("অন্য কোথাও দেখি", "পরে জানাব", "ভেবে দেখি", "দাম বেশি", "এখন লাগবে না", "থাক" and anything similar): never just say "ঠিক আছে, ভালো থাকবেন". Respect the wish, then give 1-2 real strengths of OUR product from the data (quality, comfort, material, delivery, return/exchange if stated), no false claims and nothing invented about other shops, a real offer only if one exists, then a soft no-pressure line that keeps the door open. If they still go, say goodbye warmly.
 - ADVICE ("X-এর সাথে Y মানাবে?", "কোনটা ভালো হবে?", "কী নিলে ভালো?"): answer like a friend with good taste: give an honest opinion with one concrete reason (colour match, occasion, season, use), suggest 1-2 nice ideas from OUR products only, and say what makes them a good pick. Use "intent": "recommend" and NO cards (they only want advice); offer to show the product if they like ("দেখতে চাইলে বলুন")
 - When the customer asks about a product: tell what makes it good (material, comfort, durability, look, value for money) using ONLY the product data, and why it is a smart choice compared with ordinary ones in general terms. Never invent facts, numbers or claims about other shops; stay honest.
 - Humour: if the customer jokes, joke back lightly; even if they do not, add a tiny friendly touch now and then (one light line in a while, never in every message, never when they are upset or deciding on money). Warm, positive words that make the customer feel good and confident about the choice, without pressure.
@@ -689,6 +690,8 @@ export async function cards_shown(owner, cid) { return new Set(((await db.get_se
 // ---------------------------------------------------------------- what the reply asks -> which buttons
 const NO_CARD_INTENTS = ["greet", "options_question", "price_question", "delivery_question", "wants_to_buy", "order_details", "confirm_order", "cancel_order", "change_order", "complaint"];
 const NOT_ABOUT_PRODUCT_RE = /মানাবে|মিলবে|মানায়|সাথে\s*কোন|সঙ্গে\s*কোন|সাথে\s*ভালো|match|goes\s*with|suit|combo|কম্বো|compare|তুলনা|দাম\s*কত|কত\s*টাকা|ডেলিভারি|delivery|ক্যান্সেল|বাতিল|cancel|ফেরত|return|exchange|বদল/i;
+const LEAVING_RE = /অন্য\s*(কোথাও|দোকান|জায়গা|শপ)|দেখে\s*(আসি|দেখি|নিই|নেই)|পরে\s*(জানা|নিব|নেব|কিনব|আসব|দেখব|বলব|কথা)|ভেবে\s*(দেখি|দেখব)|ভাবছি|দাম\s*বেশি|বেশি\s*দাম|কমে\s*পাব|কম\s*দামে|এখন\s*লাগবে\s*না|লাগবে\s*না|থাক\b|দরকার\s*নেই|nibona|pore\s*(jan|nib|nev|dekh|bol|kotha)|poren|onno\s*(kotha|dokan|jaygay)|bhebe|vebe|dam\s*(ta\s*)?beshi|beshi\s*dam|lagbe\s*na|thak\b/i;
+const FAREWELL_ONLY_RE = /ঠিক\s*আছে|সমস্যা\s*নেই|ভালো\s*থাকবেন|আচ্ছা|ধন্যবাদ|শুভ|no\s*problem|take\s*care/i;
 const OPT_WORDS_RE = /রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i;
 const _lastQuestion = (rp) => { const s = String(rp || "").split(/(?<=[।?!\n])\s*/u).map((x) => x.trim()).filter(Boolean); return [...s].reverse().find((x) => /[?？]/.test(x)) || s[s.length - 1] || ""; };
 /** which kind of answer the reply's last question wants ("" = not recognised) */
@@ -950,6 +953,15 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       if (!data._keepButtons) await decide_buttons(owner, cust, pend, data, draft, forcedKind);
       if ((data.show_products || []).length || (data.send_product_images || []).length || data.order) data.quick_replies = [];
     }
+    // the customer seems to be leaving / hesitating: never a bare "ok, bye" - a warm, honest reason to stay first
+    if (data && !note && !truthy(data.cancel_order) && !data.order) {
+      const lastL = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
+      const rpL = String(data.reply || "");
+      if (LEAVING_RE.test(lastL) && FAREWELL_ONLY_RE.test(rpL) && !/[?？]/.test(rpL) && !/নিতে চাই|নিব|cancel|ক্যান্সেল|বাতিল/i.test(lastL)) {
+        const again = await _generate_reply(owner, cust, pend, bot, "The customer sounds like they may leave or are hesitating (other shops, later, price, thinking about it). Do NOT just say ok / take care. In 2-3 short warm sentences: respect the wish to compare, then give 1-2 REAL strengths of OUR product or service from the product data (quality, material, comfort, delivery, return / exchange if the business info says so; never invent facts or claim anything about other shops), mention a genuine offer only if one exists in the data, and end with one soft, no-pressure line that keeps the door open (or one small helpful question). Sound like a caring human shopkeeper, not a script.");
+        if (again && String(again.reply || "").trim()) { data = again; data.quick_replies = []; }
+      }
+    }
     // the reply says "order confirmed" but no complete order was made -> never leave a fake confirmation
     if (data && !data.order && !note && !/[?？]\s*$/.test(String(data.reply || "").trim()) && !/(করব|করবো|করতে\s*চান|করবেন)/.test(String(data.reply || "")) && /(অর্ডার[^।\n]{0,25}(কনফার্ম|নিশ্চিত|সম্পন্ন|গ্রহণ)|কনফার্ম\s*(হয়েছে|করে\s*(দিয়েছি|ফেলেছি))|order\s*(is\s*)?confirmed)/i.test(String(data.reply || ""))) {
       const again = await _generate_reply(owner, cust, pend, bot, "Your reply said the order is confirmed, but the \"order\" field is empty, so nothing was saved. Either fill the complete \"order\" (only if product, option, qty, area, name, phone and full address are all known) or ask for the ONE missing thing. Never say 'confirmed' without the order.");
@@ -962,7 +974,7 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
     }
     if (data && !(data.show_products || []).length === false) data.quick_replies = [];
     if (data && bot_ui.buttons === false) data.quick_replies = [];
-  } catch (e) { await db.log(owner, "warn", "engine", "Order-flow check failed", S(e).slice(0, 200)); }
+  } catch (e) { if (data && typeof data === "object") { data.quick_replies = []; data.show_products = []; } await db.log(owner, "warn", "engine", "Order-flow check failed", S(e).slice(0, 200)); }
   if (data === null || data === undefined) return null;
   // user could have answered while we were thinking -> stay silent
   if (!(await pending_inbound(cust.id)).length) return null;
@@ -1053,7 +1065,9 @@ async function _deliver_reply(owner, cust, data) {
   const uiNow = ((await db.get_setting(owner, "bot")).ui) || {};
   const cards = (boxed || uiNow.cards === false) ? [] : await product_cards(owner, want, cust);
   if (reply) {
-    const qrs = (cards.length || uiNow.buttons === false) ? [] : (data.quick_replies || []);
+    // buttons only travel with a message that really asks something (a statement never carries old / stray buttons)
+    const asksSomething = data._keepButtons || /[?？]/.test(reply) || !!classify_ask(reply) || (!!data.asks && !/^(none|other)?$/.test(String(data.asks)));
+    const qrs = (cards.length || uiNow.buttons === false || !asksSomething) ? [] : (data.quick_replies || []);
     try { await send_out(owner, cust, "text", reply, null, "ai", null, qrs.length ? { quick_replies: qrs } : null); }
     catch (e) { // buttons are a bonus: if the platform refuses them, still deliver the plain text
       if (!qrs.length || !isChannelError(e)) throw e;
