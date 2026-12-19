@@ -388,7 +388,10 @@ export const DEFAULT_PROMPT = ("You are a real, experienced salesperson at {shop
 
 export const STYLE_RULES = `
 ## HOW TO TALK (always follow)
-- Sound like a real person typing on a phone, never a bot. No headings, no bullet lists, no markdown, no "As an AI". Plain chat text.
+- UNDERSTAND FIRST. Before writing, decide what the customer REALLY asks (is it: looking around / info about one product / a question about colours or sizes / which item goes with what they have / price / delivery / wanting to buy / giving order details / cancelling or changing an order / a complaint / just chatting) and answer exactly THAT. Never repeat a product introduction you already gave. If the customer says "my shirt" or mentions what they ordered, they are talking about an item they already chose: do not describe it again.
+- "Which trouser suits my shirt?" / "what goes with this?": RECOMMEND from our catalog like a stylist: pick 1 (max 2) products from the list that really fit, say in one line why (colour match, occasion), and put THEIR ids in "show_products" (cards). Never give the shirt's own details again.
+- Never suggest or ask for a colour before the customer has seen the product and said they want it, and never push a colour on them: first listen to what they need (use, taste, budget), then offer options.
+- Sound like a real person typing on a phone, never a bot. Use everyday Bangla ("ভাই", "জি", "ঠিক আছে", "দারুণ"), short natural sentences, small reactions ("ও আচ্ছা", "ঠিক আছে ভাই"), and do not end every message with a question. Never use stiff phrases like "আপনার জন্য চমৎকার হবে", "অনুগ্রহ করে", "আপনার পছন্দের ... নির্বাচন করুন". No headings, no bullet lists, no markdown, no "As an AI". Plain chat text.
 - Casual chat replies: NO emoji (a real shopkeeper rarely uses them; never end every message with a smiley). EXCEPTION: when you give structured information (product price/details/qualities, order summary or order confirmation) lay it out as a tidy multi-line template with one fitting emoji at the start of each line (e.g. 🍯 name, 💰 price, ✅ point, 📦 delivery), exactly like a shop would pre-write a template.
 - Avoid stock phrases ("অবশ্যই!", "ধন্যবাদ আপনার প্রশ্নের জন্য", "Certainly!", "Great question"). Plain, direct, a little casual, like a real person.
 - Keep it SHORT: usually 1-2 sentences, max 3. Answer only what was asked, then ask ONE simple follow-up question.
@@ -406,6 +409,10 @@ export const STYLE_RULES = `
 - Product details question (a customer asks about one product, or taps "বিস্তারিত"/"নিতে চাই" style buttons): write the qualities as a neat short template in "reply" (a title line, price, 2-4 key points, each line starting with a fitting emoji, then ONE closing question), AND put that product's id in "show_products" so its card (photo, price, "এটি নিতে চাই" and a "বিস্তারিত" button that opens the product web page) follows.
 - If the customer asks about colour, size, brand, model, flavour or any other option the product has, answer briefly and put those option names in "quick_replies" (each max 20 characters) so they can tap one; a tap arrives as their message.
 - FIRST question about a kind of product ("shirt ache?", "শার্ট আছে?"): start with a warm confirmation like a shop owner ("জি ভাই, আমাদের কাছে শার্ট আছে, প্রিমিয়াম কোয়ালিটির…") in ONE or TWO short lines, then ALWAYS put ALL matching product ids (max 5) in "show_products" so the cards follow. No colour / size buttons yet and no order questions: the customer is only looking.
+- ADVICE ("X-এর সাথে Y মানাবে?", "কোনটা ভালো হবে?", "কী নিলে ভালো?"): answer like a friend with good taste: give an honest opinion with one concrete reason (colour match, occasion, season, use), suggest 1-2 nice ideas from OUR products only, and say what makes them a good pick. Use "intent": "recommend" and NO cards (they only want advice); offer to show the product if they like ("দেখতে চাইলে বলুন")
+- When the customer asks about a product: tell what makes it good (material, comfort, durability, look, value for money) using ONLY the product data, and why it is a smart choice compared with ordinary ones in general terms. Never invent facts, numbers or claims about other shops; stay honest.
+- Humour: if the customer jokes, joke back lightly; even if they do not, add a tiny friendly touch now and then (one light line in a while, never in every message, never when they are upset or deciding on money). Warm, positive words that make the customer feel good and confident about the choice, without pressure.
+- Saved details: if the customer already has a saved name/phone/address the system asks them to confirm it; never ask for those again yourself.
 - A card is sent once per product per sale; the customer can ask again any time ("আবার দেখান", "কার্ড দিন") and then it is sent again. If the customer asks for MORE detail about a product whose card already went: explain in a few short lines (materials, use, why it is good), then say naturally that the full details are on the card above under "বিস্তারিত" if they want to see more. Do not resend the card unless asked.
 - Photo requests ("ছবি দিন") are plain photos with no buttons; card requests ("কার্ড দিন", "দেখান") are cards.
 - Talk like a real shopkeeper: short, warm, mirror the customer's language (Bangla / Banglish), react to their mood, use their name rarely, no robotic phrases, never repeat the same sentence twice.
@@ -459,9 +466,11 @@ export const OUTPUT_RULES = `
 ## OUTPUT FORMAT (strict)
 Return ONE valid, compact JSON object and nothing else (no markdown, no text outside it):
 {
+ "intent": "greet | browse_products | product_info | options_question | recommend | price_question | delivery_question | wants_to_buy | order_details | confirm_order | cancel_order | change_order | complaint | other",   // what the customer's LAST message is really about
+ "asks": "none | product | option1 | option2 | qty | zone | contact | payment | yes_no | other",   // what YOUR reply asks the customer next (the tap-buttons are built from this): product = which product; option1 = colour/weight/model...; option2 = size...; qty = how many; zone = inside/outside Dhaka; contact = name/phone/address; payment = payment method; yes_no = a yes/no question; none = no question
  "reply": "short human chat text for the customer (see HOW TO TALK)",
  "send_product_images": [],        // product ids whose photo to send (max 1), ONLY if the customer asked for a photo or is deciding on one product
- "quick_replies": [],              // tap-buttons (max 6, each <=20 chars) ONLY for a general product/category question; otherwise []
+ "quick_replies": [],              // leave [] — the system builds the tap-buttons from "asks"
  "show_products": [],              // product ids (max 10) to show as a card carousel, per the rules above; otherwise []
  "buy_intent": false,              // true when the customer wants to buy / order (now or in this chat so far)
  "order_draft": {"product": "", "option1": "", "option2": "", "qty": null, "zone": ""},  // everything the customer has chosen so far for the order, cumulative: product name, option1 (colour/weight/model...), option2 (size...), quantity, zone ("inside"/"outside" Dhaka). Empty if unknown. Fill it EVERY reply.
@@ -638,6 +647,7 @@ async function merge_draft(owner, cid, d) {
   for (const k of ["option1", "option2"]) if (String(d[k] ?? "").trim()) nx[k] = String(d[k]).trim();
   if (Number(d.qty) > 0) nx.qty = Math.min(Math.trunc(Number(d.qty)), 99);
   const z = zone_of(d.zone); if (z) nx.zone = z;
+  if (d.contact) nx.contact = String(d.contact);
   nx._t = db.now();
   await db.set_setting(owner, draft_key(cid), nx);
   return nx;
@@ -676,6 +686,127 @@ const _CONTACT_ASK = /ফোন|মোবাইল|নম্বর|ঠিকা�
 /** product ids whose card this customer already received */
 export async function cards_shown(owner, cid) { return new Set(((await db.get_setting(owner, cards_key(cid), [])) || []).map((x) => Number(x))); }
 
+// ---------------------------------------------------------------- what the reply asks -> which buttons
+const NO_CARD_INTENTS = ["greet", "options_question", "price_question", "delivery_question", "wants_to_buy", "order_details", "confirm_order", "cancel_order", "change_order", "complaint"];
+const NOT_ABOUT_PRODUCT_RE = /মানাবে|মিলবে|মানায়|সাথে\s*কোন|সঙ্গে\s*কোন|সাথে\s*ভালো|match|goes\s*with|suit|combo|কম্বো|compare|তুলনা|দাম\s*কত|কত\s*টাকা|ডেলিভারি|delivery|ক্যান্সেল|বাতিল|cancel|ফেরত|return|exchange|বদল/i;
+const OPT_WORDS_RE = /রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i;
+const _lastQuestion = (rp) => { const s = String(rp || "").split(/(?<=[।?!\n])\s*/u).map((x) => x.trim()).filter(Boolean); return [...s].reverse().find((x) => /[?？]/.test(x)) || s[s.length - 1] || ""; };
+/** which kind of answer the reply's last question wants ("" = not recognised) */
+export function classify_ask(rp) {
+  const q = _lastQuestion(rp);
+  if (!q) return "";
+  if (/ঠিকানা|ফোন|মোবাইল|নম্বর|নাম\s*(দিন|বলুন|জানাবেন)|আপনার\s*নাম|phone|address|your\s*name/i.test(q)) return "contact";
+  if (!/[?？]|করবেন|দিন|বলুন|চান/.test(q)) return "";
+  if (/পেমেন্ট|বিকাশ|নগদ|ক্যাশ\s*অন|payment|bkash/i.test(q)) return "payment";
+  if (/কয়টা|কতটা|কয়\s*(পিস|কেজি|টি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i.test(q)) return "qty";
+  if (/ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ঢাকা.*(ভিতর|বাইর)|inside|outside/i.test(q)) return "zone";
+  if (/সাইজ|size|মাপ/i.test(q) && !/রং|রঙ|কালার|colou?r/i.test(q)) return "option2";
+  if (/রং|রঙ|কালার|colou?r|ওজন|weight|কেজি|গ্রাম|মডেল|প্যাক|pack|ভ্যারিয়েন্ট|variant|ফ্লেভার|flavou?r/i.test(q)) return "option1";
+  if (/(কী|কি|কোন)\s*(ধরনের|ধরণের|টাইপের)?\s*(প্রোডাক্ট|পণ্য|জিনিস)|কী\s*দেখতে\s*চান|কি\s*লাগবে|কী\s*লাগবে|what\s+(kind|type)/i.test(q)) return "product";
+  if (/আর\s*(কিছু|কোনো)|আরও\s*(কিছু|কোনো)|anything else|অন্য\s*(কিছু|কোনো)/i.test(q)) return "anything_else";
+  if (/(করব|করবো|করি|নিবেন|নেবেন|চান|ঠিক\s*আছে|হবে|পাঠাব|পাঠাবো|দেব|দেবো|দিব|দিবো)\s*[?？]/i.test(q) && !/কোন\s|কোনটি|কত|কয়/.test(q)) return "yes_no";
+  return "";
+}
+/** ids of products in this customer's latest non-cancelled order of the last 24 h */
+async function recent_order_products(owner, cid) {
+  const o = await db.one("SELECT items FROM orders WHERE owner_id=? AND customer_id=? AND status<>'cancelled' AND created_at>? ORDER BY id DESC LIMIT 1", [owner, cid, db.now() - 24 * 3600]);
+  const out = new Set();
+  if (!o) return out;
+  const prods = await db.q("SELECT id,name FROM products WHERE owner_id=?", [owner]);
+  for (const it of (db.jl(o.items, []) || [])) { const p = prods.find((x) => _lc(x.name) === _lc(it.name)); if (p) out.add(p.id); }
+  return out;
+}
+/** the product the conversation is about right now */
+async function ctx_product(owner, cust, rp, lastIn, draft, prodsAll, strict = false) {
+  const toks = (x) => `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+  const mentions = (txt, x) => { const l = bn2en(txt); return l.includes(_lc(x.name)) || toks(x).some((w) => w.length >= 4 && l.includes(w)); };
+  let prod = null;
+  if (draft && draft.product) prod = await _find_product(owner, draft.product, prodsAll);
+  const inRp = prodsAll.filter((x) => mentions(rp, x));
+  if (!prod && inRp.length === 1) prod = inRp[0];
+  if (!prod) { const h = prodsAll.filter((x) => mentions(lastIn, x)); if (h.length === 1) prod = h[0]; }
+  if (strict) return prod; // only what the customer / reply really named, no guessing from history
+  if (!prod) {
+    const rl = String(rp).toLowerCase();
+    const byVal = prodsAll.filter((x) => { const g2 = variant_groups(x); return [...g2.o1, ...Object.values(g2.by).flat()].some((v) => v.length >= 3 && rl.includes(v.toLowerCase())); });
+    if (byVal.length === 1) prod = byVal[0];
+  }
+  if (!prod) { const sh = [...(await cards_shown(owner, cust.id))]; if (sh.length) prod = prodsAll.find((x) => Number(x.id) === sh[sh.length - 1]) || null; }
+  if (!prod) {
+    const recent = await db.q("SELECT text FROM messages WHERE customer_id=? AND text<>'' ORDER BY id DESC LIMIT 8", [cust.id]);
+    for (const m of recent) { const h = prodsAll.filter((x) => mentions(m.text, x)); if (h.length === 1) { prod = h[0]; break; } }
+  }
+  if (!prod && prodsAll.length === 1) prod = prodsAll[0];
+  return prod;
+}
+/** Tap-buttons are built here from what the reply really asks, so they always fit the question and disappear when the next question is a different one. */
+async function decide_buttons(owner, cust, pend, data, draft, forced = "") {
+  const rp = String(data.reply || "");
+  const lastIn = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
+  const ai = String(data.asks || "").trim().toLowerCase();
+  let kind = classify_ask(rp);
+  if (forced) kind = forced;
+  else if (!kind && ai && !["none", "other"].includes(ai) && /[?？]/.test(rp)) kind = ai;
+  const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 80", [owner]);
+  // "what do you have / I need some product": the shop's product names
+  const named = prodsAll.some((x) => bn2en(lastIn).includes(_lc(x.name)));
+  if (!forced && kind !== "contact" && GENERAL_Q_RE.test(lastIn) && !OPT_WORDS_RE.test(lastIn) && !named && !(truthy(data.buy_intent) && draft.product && kind)) {
+    kind = "product";
+    await db.set_setting(owner, draft_key(cust.id), {});
+    data.buy_intent = false;
+  }
+  let opts = [];
+  if (kind === "product") {
+    const cats = [...new Set(prodsAll.map((x) => String(x.category || "").trim()).filter(Boolean))];
+    const names = prodsAll.map((x) => x.name);
+    opts = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6);
+  } else if (kind === "option1" || kind === "option2") {
+    const prod = await ctx_product(owner, cust, rp, lastIn, draft, prodsAll);
+    if (prod) {
+      const g = variant_groups(prod);
+      opts = kind === "option1" ? g.o1 : g.o2For(_pick(draft.option1, g.o1));
+      if (opts.length > 1 && !draft.product) await merge_draft(owner, cust.id, { product: prod.name });
+    }
+  } else if (kind === "qty") opts = ["১টা", "২টা", "৩টা"];
+  else if (kind === "zone") opts = ["ঢাকার ভিতরে", "ঢাকার বাইরে"];
+  else if (kind === "payment") opts = ["ক্যাশ অন ডেলিভারি", "বিকাশ", "নগদ"];
+  else if (kind === "anything_else") opts = ["হ্যাঁ, আরও নিব", "না, এটাই"];
+  else if (kind === "yes_no") opts = ["হ্যাঁ", "না"];
+  data.asks = kind || "none";
+  data.quick_replies = (opts.length > 1 || (["qty", "zone", "yes_no", "payment", "anything_else"].includes(kind) && opts.length)) ? opts.slice(0, 10).map((x) => String(x).slice(0, 20)) : [];
+  return kind;
+}
+
+/** Item details are complete. If we already know this customer's name / phone / address: confirm them instead of asking again. */
+async function contact_step(owner, cust, pend, data, draft, nx) {
+  const saved = { name: String(cust.name || "").startsWith("Customer ") ? "" : String(cust.name || "").trim(), phone: _dig(cust.phone), address: String(cust.address || "").trim() };
+  const haveSaved = saved.name.length >= 2 && _BDPHONE.test(saved.phone) && saved.address.length >= 10;
+  const lastIn = String(([...pend].reverse().find((m) => m.text) || {}).text || "").trim();
+  const newInfo = _BDPHONE.test(_dig(lastIn)) || (data.customer && (data.customer.address || data.customer.phone)) || (data.order && data.order.address);
+  if (!haveSaved || newInfo || draft.contact === "new") { if (newInfo && draft.contact !== "new") await merge_draft(owner, cust.id, { contact: "new" }); return; }
+  if (draft.contact === "asked") {
+    if (/^(হ্যাঁ|হা|জি|yes|ha|ji|ok|okay|ঠিক|এই\s*ঠিকানা)/i.test(lastIn) || /এই\s*ঠিকানায়|ঠিক\s*আছে/.test(lastIn)) {
+      await merge_draft(owner, cust.id, { contact: "ok" });
+      data.order = { items: [{ product: nx.p.name, variant: [nx.a, nx.b].filter(Boolean).join(" / "), qty: Number(draft.qty) || 1, price: 0 }], delivery_zone: draft.zone || "", name: saved.name, phone: saved.phone, address: saved.address };
+      data.reply = "ঠিক আছে, অর্ডারটা কনফার্ম করে দিচ্ছি।"; data.more = []; data.quick_replies = []; data.asks = "none";
+      return;
+    }
+    if (/নতুন|new|অন্য|onno|না\b/i.test(lastIn)) {
+      await merge_draft(owner, cust.id, { contact: "new" });
+      data.order = null; data.more = []; data.quick_replies = []; data.asks = "contact";
+      data.reply = "ঠিক আছে। নতুন ঠিকানাসহ আপনার নাম, মোবাইল নম্বর আর পূর্ণ ঠিকানাটা লিখে দিন।";
+      return;
+    }
+    await merge_draft(owner, cust.id, { contact: "new" }); // they typed something else: treat it as their new details
+    return;
+  }
+  await merge_draft(owner, cust.id, { contact: "asked" });
+  data.order = null; data.more = []; data.asks = "yes_no";
+  data.reply = `আগের ঠিকানাতেই পাঠিয়ে দেব?\n${saved.name} · ${saved.phone}\n${saved.address}`;
+  data.quick_replies = ["হ্যাঁ, এই ঠিকানায়", "নতুন ঠিকানা"];
+  data._keepButtons = true;
+}
+
 async function _generate_reply(owner, cust, pend, bot, note = "") {
   const system = (await build_system(owner, cust)) + (note ? `\n\n## IMPORTANT NOW\n${note}` : "");
   try { await ai.annotate_media(owner, cust, pend); }
@@ -702,7 +833,12 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
     const last = [...pend].reverse().find((m) => m.text);
     const typedRaw = String((last && last.text) || "").trim().replace(/[?।.!\s]+$/u, "").toLowerCase();
     const typed = typedRaw;
-    if (typed && !data.show_products.length && !(data.send_product_images || []).length && !truthy(data.order)) {
+    const lastRaw = String(((last && last.text) || "")).trim();
+    const explicitAsk = CARD_ASK_RE.test(lastRaw);
+    const intentNow = String(data.intent || "").toLowerCase();
+    const notAboutProduct = !explicitAsk && (NOT_ABOUT_PRODUCT_RE.test(lastRaw) || NO_CARD_INTENTS.includes(intentNow) || intentNow === "recommend");
+    if (notAboutProduct) data.show_products = []; // advice / price / delivery / order talk: answer in words, no cards
+    if (typed && !notAboutProduct && !data.show_products.length && !(data.send_product_images || []).length && !truthy(data.order)) {
       const prods = await db.q("SELECT id,name,category,tags FROM products WHERE owner_id=? AND active=1", [owner]);
       let hit = prods.filter((x) => String(x.name).trim().toLowerCase() === typed);
       // otherwise: the customer's words contain a product word (e.g. "ami nut nite chai" -> Nuts); not for plain order/ack messages
@@ -728,6 +864,23 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
       const shownN = await cards_shown(owner, cust.id);
       if (!CARD_ASK_RE.test(typedRaw)) hit = hit.filter((x) => !shownN.has(Number(x.id))); // one card per product per sale, unless the customer asks again
       if (hit.length && hit.length <= 5) { data.show_products = hit.map((x) => x.id); data.quick_replies = []; }
+    }
+    // a product the customer ordered a moment ago gets no card unless they ask about it (name it, ask for details, or ask for the card)
+    if ((data.show_products || []).length && !data._explicit0) {
+      const ro = await recent_order_products(owner, cust.id);
+      if (ro.size) {
+        const prodsR = await db.q("SELECT id,name,category FROM products WHERE owner_id=? AND active=1", [owner]);
+        const infoAsk = /জানান|জানাও|সম্পর্কে|বিস্তারিত|কেমন|কোয়ালিটি|quality|details?|বলুন\s*তো|ওটা|ওইটা|ওই\s*পণ্য|first|প্রথম/i.test(lastRaw) || explicitAsk;
+        data.show_products = data.show_products.filter((x) => {
+          if (x === "all") return true;
+          let id; try { id = _pyInt(x); } catch { return false; }
+          if (!ro.has(id)) return true;
+          const pr = prodsR.find((q) => q.id === id);
+          const lw = bn2en(lastRaw).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+          const ptk = pr ? bn2en(`${pr.name} ${pr.category || ""}`).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3) : [];
+          return infoAsk || lw.some((w) => ptk.some((k) => tokMatch(w, k)));
+        });
+      }
     }
     // first look at a product (cards go out): the text is only qualities - no colour / size / price / order questions (those come after "I want it")
     const lastTx2 = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
@@ -769,9 +922,13 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (Object.keys(cap).length) draft = await merge_draft(owner, cust.id, cap);
       }
     }
-    const buying = truthy(data.buy_intent) || (data.order && typeof data.order === "object" && truthy(data.order.items));
+    let gateKind = "";
+    const replyAsksContact = classify_ask(String(data.reply || "")) === "contact";
+    const buying = truthy(data.buy_intent) || replyAsksContact || pre.contact === "asked" || ["wants_to_buy", "order_details", "confirm_order"].includes(String(data.intent || "").toLowerCase()) || (data.order && typeof data.order === "object" && truthy(data.order.items));
     if (buying) {
+      if (!draft.product) { const pr0 = await ctx_product(owner, cust, String(data.reply || ""), String(([...pend].reverse().find((m) => m.text) || {}).text || ""), draft, await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]), true); if (pr0 && (replyAsksContact || truthy(data.buy_intent))) draft = await merge_draft(owner, cust.id, { product: pr0.name }); }
       let nx = await next_step(owner, draft);
+      gateKind = nx.kind;
       if (nx.kind !== "contact") {
         const asksContact = _CONTACT_ASK.test(String(data.reply || "")) || (data.order && truthy(data.order.items));
         if (asksContact && !note) {
@@ -782,72 +939,16 @@ async function _generate_reply(owner, cust, pend, bot, note = "") {
         if (data && nx.kind !== "contact" && (_CONTACT_ASK.test(String(data.reply || "")) || !String(data.reply || "").trim() || (data.order && truthy(data.order.items)))) {
           data.reply = nx.ask; data.order = null; data.more = [];
         }
-        if (data && !data.quick_replies.length && nx.options && nx.options.length) data.quick_replies = nx.options.slice(0, 6);
-        if (data) data.show_products = [];
+        if (data) { data.show_products = []; gateKind = nx.kind; }
+      } else if (data) {
+        await contact_step(owner, cust, pend, data, draft, nx);
       }
     }
-    // customer asks "what do you have / I need some product" (or the reply asks "what kind of product?") -> the shop's product names as buttons, always
-    let generalQ = false;
-    if (data && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !(buying && draft.product)) {
-      const lastIn = [...pend].reverse().find((m) => m.text);
-      const askKind = /(কী|কি|কোন)\s*(ধরনের|ধরণের|টাইপের)?\s*(প্রোডাক্ট|পণ্য|জিনিস)|কী\s*দেখতে\s*চান|কি\s*লাগবে|কী\s*লাগবে|what\s+(kind|type)/i.test(String(data.reply || ""));
-      if (lastIn && (GENERAL_Q_RE.test(String(lastIn.text)) || askKind) && !/রং|রঙ|কালার|colou?r|সাইজ|size|ওজন|weight|কেজি|গ্রাম|ফ্লেভার|flavou?r|মডেল|model/i.test(String(lastIn.text))) {
-        const prods = await db.q("SELECT name,category FROM products WHERE owner_id=? AND active=1 ORDER BY id DESC LIMIT 40", [owner]);
-        const cats = [...new Set(prods.map((x) => String(x.category || "").trim()).filter(Boolean))];
-        const names = prods.map((x) => x.name);
-        const lst = (names.length <= 6 ? names : cats.length > 1 && cats.length <= 6 ? cats : names).slice(0, 6).map((x) => String(x).slice(0, 20));
-        if (lst.length) { data.quick_replies = lst; generalQ = true; data.buy_intent = false; await db.set_setting(owner, draft_key(cust.id), {}); }
-      }
-    }
-    // the reply asks for / lists colour, size, weight, quantity or area but the AI gave no (or wrong) buttons -> buttons from the product, matching what was asked
-    if (data && !generalQ && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order) {
-      const rp = String(data.reply || "");
-      const lastTx = String(([...pend].reverse().find((m) => m.text) || {}).text || "");
-      const optCtx = true; // whenever the reply itself asks for colour / size / weight / quantity / area, the matching buttons go with it
-      if (optCtx && /[?？]|কি|কী|কোন|নেবেন|চান|ki|ache|কোনটি|লাগবে/i.test(rp + " " + lastTx)) {
-        const prodsAll = await db.q("SELECT * FROM products WHERE owner_id=? AND active=1", [owner]);
-        const toks = (x) => `${x.name} ${x.category || ""}`.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
-        const mentions = (txt, x) => { const l = String(txt || "").toLowerCase(); return l.includes(_lc(x.name)) || toks(x).some((w) => w.length >= 4 && l.includes(w)); };
-        let prod = null;
-        const inRp = prodsAll.filter((x) => mentions(rp, x));
-        if (draft.product) prod = await _find_product(owner, draft.product, prodsAll);
-        if (!prod && inRp.length === 1) prod = inRp[0];
-        if (!prod) { // a product whose option values appear in the reply (e.g. the colours it lists)
-          const rl = rp.toLowerCase();
-          const byVal = prodsAll.filter((x) => { const g2 = variant_groups(x); return [...g2.o1, ...Object.values(g2.by).flat()].some((v) => v.length >= 3 && rl.includes(v.toLowerCase())); });
-          if (byVal.length === 1) prod = byVal[0];
-        }
-        if (!prod) { const sh = [...(await cards_shown(owner, cust.id))]; if (sh.length) prod = prodsAll.find((x) => Number(x.id) === sh[sh.length - 1]) || null; }
-        if (!prod) {
-          const recent = await db.q("SELECT text FROM messages WHERE customer_id=? AND text<>'' ORDER BY id DESC LIMIT 8", [cust.id]);
-          for (const m of recent) { const h = prodsAll.filter((x) => mentions(m.text, x)); if (h.length === 1) { prod = h[0]; break; } }
-        }
-        if (!prod && prodsAll.length === 1) prod = prodsAll[0];
-        if (prod) {
-          const g = variant_groups(prod);
-          const ask = (rp + " " + lastTx);
-          const askSize = /সাইজ|size|মাপ/i.test(ask), askO1 = /রং|রঙ|কালার|colou?r|ওজন|weight|কেজি|গ্রাম|মডেল|প্যাক|pack|ভ্যারিয়েন্ট|variant|ফ্লেভার|flavou?r/i.test(ask);
-          const askQty = /কয়টা|কতটা|কয়\s*(পিস|কেজি)|কত\s*(পিস|কেজি)|পরিমাণ|quantity|কয়টি/i.test(rp);
-          const askZone = /ঢাকার\s*(ভিতরে|বাইরে|ভেতরে)|ডেলিভারি.*(কোথায়|এলাকা)/i.test(rp);
-          let opts = [];
-          if (askO1 && g.o1.length > 1 && !(askSize && /সাইজ|size/i.test(rp) && !/রং|কালার|colou?r/i.test(rp))) opts = g.o1;
-          else if (askSize) { const a = _pick(draft.option1, g.o1); opts = g.o2For(a); }
-          else if (askQty) opts = ["১টা", "২টা", "৩টা"];
-          else if (askZone) opts = ["ঢাকার ভিতরে", "ঢাকার বাইরে"];
-          if (opts.length > 1 || (askQty || askZone) && opts.length) { data.quick_replies = opts.slice(0, 10).map((x) => String(x).slice(0, 20)); if (!draft.product) draft = await merge_draft(owner, cust.id, { product: prod.name }); }
-          else if (data.quick_replies.length && (askSize || askO1)) data.quick_replies = []; // never leave wrong (stale) buttons
-        }
-      }
-    }
-    // payment method / yes-no questions get tap buttons too
-    if (data && !data.quick_replies.length && !(data.show_products || []).length && !(data.send_product_images || []).length && !data.order && !generalQ) {
-      const rp2 = String(data.reply || "").trim();
-      const lastSent = (rp2.split(/(?<=[।?!\n])\s*/u).filter(Boolean).pop() || "");
-      if (/[?？]\s*$/.test(rp2) || /[?？]/.test(lastSent)) {
-        if (/পেমেন্ট|বিকাশ|নগদ|ক্যাশ\s*অন|payment|bkash/i.test(rp2)) data.quick_replies = ["ক্যাশ অন ডেলিভারি", "বিকাশ", "নগদ"];
-        else if (/আর\s*(কিছু|কোনো)|আরও\s*(কিছু|কোনো)|anything else|অন্য\s*(কিছু|কোনো)/i.test(lastSent)) data.quick_replies = ["হ্যাঁ, আরও নিব", "না, এটাই"];
-        else if (!/ঠিকানা|নম্বর|নাম\s*কি|নাম\s*কী|কোন\s|কোনটি|কত|কয়|কী\s*ধরন|কি\s*ধরন/i.test(lastSent) && /(করব|করবো|করি|নিবেন|নেবেন|চান|ঠিক\s*আছে|হবে|পাঠাব|পাঠাবো|দেব|দেবো|দিব|দিবো)\s*[?？]/i.test(lastSent)) data.quick_replies = ["হ্যাঁ", "না"];
-      }
+    // tap-buttons: built from what the final reply asks (nothing when it asks for name / phone / address or shows cards)
+    if (data) {
+      const forcedKind = (buying && gateKind && gateKind !== "contact") ? gateKind : "";
+      if (!data._keepButtons) await decide_buttons(owner, cust, pend, data, draft, forcedKind);
+      if ((data.show_products || []).length || (data.send_product_images || []).length || data.order) data.quick_replies = [];
     }
     // the reply says "order confirmed" but no complete order was made -> never leave a fake confirmation
     if (data && !data.order && !note && !/[?？]\s*$/.test(String(data.reply || "").trim()) && !/(করব|করবো|করতে\s*চান|করবেন)/.test(String(data.reply || "")) && /(অর্ডার[^।\n]{0,25}(কনফার্ম|নিশ্চিত|সম্পন্ন|গ্রহণ)|কনফার্ম\s*(হয়েছে|করে\s*(দিয়েছি|ফেলেছি))|order\s*(is\s*)?confirmed)/i.test(String(data.reply || ""))) {

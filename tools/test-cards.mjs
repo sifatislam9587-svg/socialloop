@@ -125,6 +125,7 @@ await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6b", type: "text
 b = fbBodies(); assert(!b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "card must not repeat for the same product");
 assert(b.some((x) => x.message && x.message.text === "জি, খাঁটি মধু।"), "text answer still goes");
 // ...but a different product gets its own card once
+await db.run("UPDATE orders SET created_at=created_at-200000");
 calls.length = 0; AIOUT = { reply: "নাটসও আছে", show_products: [2] };
 await run(() => eng.on_inbound(conn, "facebook", "U1", { mid: "a6c", type: "text", text: "arekta kisu ache?" }));
 b = fbBodies(); assert(b.some((x) => x.message && x.message.attachment && x.message.attachment.payload.template_type === "generic"), "other product should get a card");
@@ -167,6 +168,7 @@ await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM se
 const qrOf = (bb) => { const m = bb.find((x) => x.message && x.message.quick_replies); return m ? m.message.quick_replies.map((q) => q.title) : []; };
 const txtOf = (bb) => bb.map((x) => x.message && x.message.text).filter(Boolean);
 const say = async (mid, text, out) => { calls.length = 0; AIOUT = out; await run(() => eng.on_inbound(conn, "facebook", "U1", { mid, type: "text", text })); return fbBodies(); };
+await db.run("UPDATE customers SET phone='', address='', name='Customer 1111' WHERE external_id='U1'");
 b = await say("f1", "ami trouser nite chai", { reply: "অর্ডারের জন্য নাম, ফোন নম্বর ও ঠিকানা দিন", buy_intent: true, order_draft: { product: "Trouser" } });
 assert(qrOf(b).join() === "White,Black" && /কোনটি নিতে চান/.test(txtOf(b).join()) && !/ঠিকানা/.test(txtOf(b).join()), "step 1 option buttons, contact NOT asked " + JSON.stringify(b.map((x) => x.message)));
 b = await say("f2", "white", { reply: "ঠিকানা দিন", buy_intent: true, order_draft: { product: "Trouser", option1: "White" } });
@@ -292,4 +294,28 @@ assert(hasCard(fbBodies()), "new customer with a re-used id still gets the shirt
 const dr = await db.get_setting(uid, `draft_${nextId}`, {});
 assert(!dr.option1 && dr.product !== "Trouser", "old draft of a re-used id must be wiped: " + JSON.stringify(dr));
 console.log("re-used id ok");
+// ===== saved contact details are confirmed, not asked again =====
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%' OR key LIKE 'cards_%'");
+await db.run("UPDATE customers SET phone='01712345678', address='House 5, Bogura Sadar', name='Karim' WHERE external_id='U1'");
+const ST = { buy_intent: true, order_draft: { product: "Trouser", option1: "White", option2: "33", qty: 1, zone: "inside" } };
+b = await say("p1", "ok nibo", { reply: "আপনার নাম, মোবাইল নম্বর ও ঠিকানা দিন", ...ST });
+assert(qrOf(b).join() === "হ্যাঁ, এই ঠিকানায়,নতুন ঠিকানা" && /House 5/.test(txtOf(b).join()), "asks to confirm the saved address " + JSON.stringify(b.map((x) => x.message)).slice(0, 300));
+b = await say("p2", "হ্যাঁ, এই ঠিকানায়", { reply: "ok" });
+const po = await db.one("SELECT * FROM orders WHERE status='pending' ORDER BY id DESC LIMIT 1");
+assert(po && /House 5/.test(po.address) && /Trouser/.test(po.items) && /White/.test(po.items), "order made with the saved address " + JSON.stringify(po));
+await db.run("UPDATE orders SET status='shipped'"); await db.run("DELETE FROM settings WHERE key LIKE 'draft_%'");
+b = await say("p3", "nibo", { reply: "ঠিকানা দিন", ...ST });
+b = await say("p4", "নতুন ঠিকানা", { reply: "দিন" });
+assert(/নতুন ঠিকানা/.test(txtOf(b).join()) && !qrOf(b).length, "asks for new details " + txtOf(b));
+b = await say("p5", "Rina, 01911112222, Flat 4 Road 3 Gulshan Dhaka", { reply: "ok", buy_intent: true, order: { items: [{ product: "Trouser", variant: "White / 33", qty: 1, price: 0 }], delivery_zone: "inside", name: "Rina", phone: "01911112222", address: "Flat 4 Road 3 Gulshan Dhaka" } });
+const po2 = await db.one("SELECT * FROM orders WHERE status='pending' ORDER BY id DESC LIMIT 1");
+assert(po2 && /Gulshan/.test(po2.address), "order with the NEW address " + JSON.stringify(po2));
+console.log("saved contact confirm ok");
+// pairing question after an order: no card of the ordered product
+b = await say("p6", "ei trouser er sathe kon shirt manabe?", { reply: "সাদা প্যান্টের সাথে নেভি শার্ট দারুণ লাগবে।", intent: "recommend", show_products: [(await db.one("SELECT id FROM products WHERE name='Trouser'")).id] });
+assert(!hasCard(b) && /নেভি/.test(txtOf(b).join()), "pairing advice: text only, no card " + JSON.stringify(b.map((x) => x.message)).slice(0, 200));
+// asks about the ordered product -> card again
+b = await say("p7", "trouser ta somporke ektu janan", { reply: "ট্রাউজারটা নরম ফেব্রিকের।", intent: "product_info", show_products: [(await db.one("SELECT id FROM products WHERE name='Trouser'")).id] });
+assert(hasCard(b), "asks about the ordered product -> card");
+console.log("pairing / ordered product card ok");
 process.exit(0);
